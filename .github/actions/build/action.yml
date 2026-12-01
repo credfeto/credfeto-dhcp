@@ -1,0 +1,787 @@
+--- # Build and deploy packages
+# Maintain in repo: funfair-server-template
+name: "Build and deploy"
+description: "Builds and deploys the source"
+inputs:
+  # GENERAL
+  production-build:
+    description: "Whether to build a production build: true or false (case-insensitive); any other value fails"
+    required: true
+  build-version:
+    description: >-
+      Build version already allocated by the caller; when empty, a unique build number is
+      allocated here
+    required: false
+    default: ""
+  publish:
+    description: >-
+      Whether to publish/deploy build outputs: 'true' or 'false' (case-insensitive); any other
+      value fails. 'false' builds, tests and analyses only, for untrusted runs such as pull
+      requests from forks, which are passed no secrets
+    required: false
+    default: "true"
+
+  # NPM
+  npm-production-packager-version:
+    description: "Version of the NPM output nuget packager to use"
+    required: false
+  npm-content-package-wallet-password:
+    description: "Password to unlock /Wallet.json"
+    required: false
+  npm-package-store-signing-wallet:
+    description: "Store signing wallet.json"
+    required: false
+  npm-package-store-signing-wallet-password:
+    description: "Password to unlock NPM_PACKAGE_STORE_SIGNING_WALLET"
+    required: false
+  npm-registry:
+    description: "The NPM Registry to use"
+    required: true
+  npm-cache-cert:
+    description: "The NPM Registry cert"
+    required: false
+
+  # NUGET
+  nuget-public-restore-feed-cache:
+    description: "Local cache of public nuget feed"
+    required: false
+  nuget-public-restore-feed:
+    description: "public nuget feed"
+    required: false
+  nuget-additional-restore-feed-prerelease-cache:
+    description: "Cache of any additional nuget feed to download packages from"
+    required: false
+  nuget-additional-restore-feed-release-cache:
+    description: "Cache of Any additional nuget feed to download packages from"
+    required: false
+  nuget-additional-restore-feed-release:
+    description: "Any additional nuget feed to download packages from"
+    required: false
+  nuget-additional-restore-feed-prerelease:
+    description: "Any additional nuget feed to download packages from"
+    required: false
+  nuget-pack:
+    description: "Whether to pack packages with feeds"
+    required: false
+  nuget-feed:
+    description: "Nuget feed to push packages to"
+    required: false
+  nuget-feed-type:
+    description: >-
+      Which feed to publish packages to: 'NUGET' publishes to nuget-feed via Trusted Publishing
+      (nuget.org is deprecating static API keys, so no key is used), 'SLEET' publishes via Sleet,
+      empty/unset skips publishing
+    required: false
+  nuget-username:
+    description: "nuget.org username (profile name) the Trusted Publishing policy is registered against"
+    required: false
+  sleet-config:
+    description: "Sleet config file"
+    required: false
+  sleet-feed:
+    description: "Sleet feed to push packages to"
+    required: false
+  dotnet-docker-platform:
+    description: >-
+      Deprecated for repositories with a Dockerfile, where it is derived from the runner (or from
+      dotnet-container-platform) and a set value logs a warning. Dotnet docker platform (e.g. linux-arm64)
+    required: false
+  dotnet-container-platform:
+    description: >-
+      Deprecated for repositories with a Dockerfile, where it is derived from the runner (or from
+      dotnet-docker-platform) and a set value logs a warning. Docker container platform (e.g. linux/arm64)
+    required: false
+
+  # DEPLOYMENT
+  project-to-publish:
+    description: >-
+      Package (root) to deploy: the project's directory relative to src/. Deprecated for
+      repositories with a Dockerfile, where it is detected and a set value logs a warning; still
+      names the npm content package, which logs no warning
+    required: false
+
+  # AWS
+  aws-access-key-id:
+    description: "AWS Access key"
+    required: true
+  aws-secret-access-key:
+    description: "AWS Secret key"
+    required: true
+  aws-region:
+    description: "AWS region"
+    required: true
+  docker-container-registry:
+    description: "Docker Container Registry"
+    required: true
+  aws-load-balancer-hostname:
+    description: "LoadBalancer Hostname"
+    required: true
+  aws-load-balancer-priority:
+    description: "LoadBalancer Priority"
+    required: true
+  api-host:
+    description: "API Hostname"
+    required: true
+  api-prefix:
+    description: "API prefix"
+    required: true
+
+  # CLOUD FORMATION
+  cloud-formation-deploy:
+    description: "Whether to deploy to cloudformation"
+    required: true
+  cloud-formation-stack:
+    description: "The Cloud Formation stack to deploy as"
+    required: true
+
+  # DOCKER
+  docker-username:
+    description: "Docker username"
+    required: true
+  docker-access-token:
+    description: "Docker access token"
+    required: true
+  docker-app-owner:
+    description: >-
+      Deprecated: derived from the repository owner ('funfair' for funfair-tech); a set value
+      still wins and logs a warning. Docker app owner
+    required: false
+  docker-app-name:
+    description: >-
+      Docker app name; required on a published build of a repository with a Dockerfile, and
+      defaults to the repository name on an unpublished build
+    required: true
+  build-tag:
+    description: "Build tag"
+    required: true
+
+  # GITHUB
+  github-token:
+    description: "Github Token"
+    required: true
+  create-release:
+    description: "Whether to create a release in github"
+    required: true
+
+  # DATABASE
+  sql-server:
+    description: "SQL Server to connect to"
+    required: false
+  sql-db:
+    description: "Database to deploy to"
+    required: false
+  sql-user:
+    description: "User to connect to the database as"
+    required: false
+  sql-password:
+    description: "Password for SQL_USER"
+    required: false
+
+runs:
+  using: "composite"
+  steps:
+
+    - name: "Check production-build is valid"
+      shell: bash
+      run: |
+        case "${PRODUCTION_BUILD,,}" in
+          'true'|'false') ;;
+          *)
+            echo "::error::production-build must be 'true' or 'false'"
+            exit 1
+            ;;
+        esac
+      env:
+        PRODUCTION_BUILD: "${{inputs.production-build}}"
+
+    - name: "Check publish is valid"
+      shell: bash
+      run: |
+        case "${PUBLISH,,}" in
+          'true') ;;
+          'false')
+            # Allocating a build number needs a write token, which an unpublished run must not use.
+            if [ -z "$BUILD_VERSION_INPUT" ]; then
+              echo "::error::build-version must be supplied when publish is 'false'"
+              exit 1
+            fi
+            ;;
+          *)
+            echo "::error::publish must be 'true' or 'false'"
+            exit 1
+            ;;
+        esac
+      env:
+        PUBLISH: "${{inputs.publish}}"
+        BUILD_VERSION_INPUT: "${{inputs.build-version}}"
+
+    - name: "Check Repo Visibility"
+      id: visibility
+      uses: ./.github/actions/check-repo-visibility
+
+    - name: "Determine Repo Visibility Label"
+      id: repo-visibility
+      shell: bash
+      run: echo "value=$REPO_VISIBILITY" >> "$GITHUB_OUTPUT"
+      env:
+        REPO_VISIBILITY: "${{steps.visibility.outputs.is-public == 'true' && 'public' || 'private'}}"
+
+    - name: "Parameter Summary"
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        NUGET_FEED_TYPE: "${{inputs.nuget-feed-type}}"
+        PROJECT_TO_PUBLISH: "${{inputs.project-to-publish}}"
+        NUGET_FEED: "${{inputs.nuget-feed}}"
+        NUGET_PUBLIC_RESTORE_FEED_CACHE: "${{inputs.nuget-public-restore-feed-cache}}"
+        NUGET_PUBLIC_RESTORE_FEED: "${{inputs.nuget-public-restore-feed}}"
+        NUGET_ADDITIONAL_RESTORE_FEED_RELEASE_CACHE: "${{inputs.nuget-additional-restore-feed-release-cache}}"
+        NUGET_ADDITIONAL_RESTORE_FEED_PRERELEASE_CACHE: "${{inputs.nuget-additional-restore-feed-prerelease-cache}}"
+        NUGET_ADDITIONAL_RESTORE_FEED_RELEASE: "${{inputs.nuget-additional-restore-feed-release}}"
+        NUGET_ADDITIONAL_RESTORE_FEED_PRERELEASE: "${{inputs.nuget-additional-restore-feed-prerelease}}"
+        NUGET_PACK: "${{inputs.nuget-pack}}"
+      with:
+        script: |
+          const names = [
+            'NUGET_FEED_TYPE', 'PROJECT_TO_PUBLISH', 'NUGET_FEED',
+            'NUGET_PUBLIC_RESTORE_FEED_CACHE', 'NUGET_PUBLIC_RESTORE_FEED',
+            'NUGET_ADDITIONAL_RESTORE_FEED_RELEASE_CACHE', 'NUGET_ADDITIONAL_RESTORE_FEED_PRERELEASE_CACHE',
+            'NUGET_ADDITIONAL_RESTORE_FEED_RELEASE', 'NUGET_ADDITIONAL_RESTORE_FEED_PRERELEASE', 'NUGET_PACK'
+          ];
+          for (const name of names) {
+            core.info(`${name}: ${process.env[name].replace(/[\r\n]/g, ' ')}`);
+          }
+
+    - name: "Check file existence"
+      id: check_files
+      shell: bash
+      run: |
+        {
+        [[ -d src && -f src/global.json && "$CSPROJ_HASH" != '' ]] && CSPROJ_EXIST=true || CSPROJ_EXIST=false;
+        [[ -d src && -f src/global.json && "$SLN_HASH" != '' ]] && SLN_EXIST=true || SLN_EXIST=false;
+        echo "CSPROJ_EXIST=$CSPROJ_EXIST";
+        echo "SLN_EXIST=$SLN_EXIST";
+        [[ "$CSPROJ_EXIST" == true && "$SLN_EXIST" == true ]] && echo 'DOTNET_EXIST=true' || echo 'DOTNET_EXIST=false';
+        [[ -d db && "$SQL_HASH" != '' ]] && echo 'SQL_EXIST=true' || echo 'SQL_EXIST=false';
+        [[ -d src && -f src/package.json && -f src/package-lock.json && "$NPM_SRC_HASH" != '' ]] && echo 'NPM_EXIST_SRC=true' || echo 'NPM_EXIST_SRC=false';
+        [[ -f package.json && -f package-lock.json && "$NPM_ROOT_HASH" != '' ]] && echo 'NPM_EXIST_ROOT=true' || echo 'NPM_EXIST_ROOT=false';
+        [[ -f Wallet.json ]] && echo 'NPM_SIGNING_EXIST=true' || echo 'NPM_SIGNING_EXIST=false';
+        [[ -f Dockerfile && "$DOCKERFILE_HASH" != '' ]] && echo 'DOCKERFILE_EXIST=true' || echo 'DOCKERFILE_EXIST=false';
+        [[ -f healthcheck && "$HEALTHCHECK_HASH" != '' ]] && echo 'HEALTHCHECK_EXIST=true' || echo 'HEALTHCHECK_EXIST=false';
+        [[ -f cloudformation.json && "$CLOUDFORMATION_HASH" != '' ]] && echo 'CLOUDFORMATION_EXIST=true'  || echo 'CLOUDFORMATION_EXIST=false'
+        } >> "$GITHUB_OUTPUT"
+      env:
+        CSPROJ_HASH: "${{hashFiles('**/*.csproj', '**/*.cs')}}"
+        SLN_HASH: "${{hashFiles('**/*.sln', '**/*.slnx')}}"
+        SQL_HASH: "${{hashFiles('**/*.sql')}}"
+        NPM_SRC_HASH: "${{hashFiles('src/package.json', 'src/package-lock.json')}}"
+        NPM_ROOT_HASH: "${{hashFiles('package.json', 'package-lock.json')}}"
+        DOCKERFILE_HASH: "${{hashFiles('Dockerfile')}}"
+        HEALTHCHECK_HASH: "${{hashFiles('healthcheck')}}"
+        CLOUDFORMATION_HASH: "${{hashFiles('cloudformation.json')}}"
+
+    - name: "Check Files Results"
+      shell: bash
+      run: echo "$CHECK_FILES_OUTPUTS"
+      env:
+        CHECK_FILES_OUTPUTS: "${{toJSON(steps.check_files.outputs)}}"
+
+    # A root Dockerfile in a dotnet repository is the only thing that decides whether an image is
+    # built, never which variables reached the run: with one, the project and platforms are
+    # detected and every setting must resolve or the build fails. Without one, the detected values
+    # are empty and the given project and platforms are used as before. The app name is never
+    # guessed on a published build, because the SQL and CloudFormation deploys key off it; unpublished
+    # builds (pull requests from forks) may run without repository variables, so they fall back to
+    # the repository name and, without a Dockerfile, to the x64 platforms.
+    - name: "Detect publishable project and platforms"
+      id: publishable
+      if: steps.check_files.outputs.DOTNET_EXIST == 'true'
+      uses: ./.github/actions/detect-dotnet-publishable
+      with:
+        project-to-publish: "${{inputs.project-to-publish}}"
+        docker-platform: "${{inputs.dotnet-docker-platform}}"
+        container-platform: "${{inputs.dotnet-container-platform}}"
+        npm-content-package: >-
+          ${{steps.check_files.outputs.NPM_SIGNING_EXIST == 'true'
+          && (steps.check_files.outputs.NPM_EXIST_SRC == 'true' || steps.check_files.outputs.NPM_EXIST_ROOT == 'true')}}
+
+    - name: "Resolve Docker image settings"
+      id: docker_image
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        PUBLISH: "${{inputs.publish}}"
+        DOTNET_EXIST: "${{steps.check_files.outputs.DOTNET_EXIST}}"
+        DOCKERFILE_EXIST: "${{steps.check_files.outputs.DOCKERFILE_EXIST}}"
+        PROJECT_TO_PUBLISH: "${{inputs.project-to-publish}}"
+        APP_OWNER: "${{inputs.docker-app-owner}}"
+        APP_NAME: "${{inputs.docker-app-name}}"
+        DOCKER_PLATFORM: "${{inputs.dotnet-docker-platform}}"
+        CONTAINER_PLATFORM: "${{inputs.dotnet-container-platform}}"
+        DETECTED_PROJECT: "${{steps.publishable.outputs.project}}"
+        DETECTED_DOCKER_PLATFORM: "${{steps.publishable.outputs.docker-platform}}"
+        DETECTED_CONTAINER_PLATFORM: "${{steps.publishable.outputs.container-platform}}"
+      with:
+        script: |
+          const oneLine = value => value.replace(/[\r\n]/g, ' ');
+          const derive = process.env.PUBLISH.toLowerCase() === 'false';
+          const resolve = (value, fallback) => value || (derive ? fallback : '');
+
+          const owner = context.repo.owner.toLowerCase();
+          const derivedOwner = owner === 'funfair-tech' ? 'funfair' : owner;
+          const setOwner = process.env.APP_OWNER;
+          if (setOwner) {
+            const comparison = setOwner === derivedOwner
+              ? 'which matches the value derived from the repository owner'
+              : `which differs from '${derivedOwner}' derived from the repository owner`;
+            core.warning(`⚠️ DOCKER_APP_OWNER is deprecated and will be removed: it is set to '${oneLine(setOwner)}', ${comparison}`);
+          }
+
+          const settings = {
+            'project-to-publish': process.env.DETECTED_PROJECT || process.env.PROJECT_TO_PUBLISH,
+            'app-owner': setOwner || derivedOwner,
+            'app-name': resolve(process.env.APP_NAME, context.repo.repo.toLowerCase()),
+            'docker-platform': process.env.DETECTED_DOCKER_PLATFORM || resolve(process.env.DOCKER_PLATFORM, 'linux-x64'),
+            'container-platform': process.env.DETECTED_CONTAINER_PLATFORM || resolve(process.env.CONTAINER_PLATFORM, 'linux/amd64'),
+          };
+          for (const [name, value] of Object.entries(settings)) {
+            core.setOutput(name, value);
+            core.info(`${name}: ${oneLine(value)}`);
+          }
+
+          const imageExpected = process.env.DOTNET_EXIST === 'true' && process.env.DOCKERFILE_EXIST === 'true';
+          if (!imageExpected) {
+            core.info('ℹ️ No Dockerfile for a dotnet build: no Docker image expected');
+          } else if (!settings['app-name']) {
+            core.setFailed('❌ A Docker image is expected, but docker-app-name (DOCKER_APP_NAME) is not set; it is never derived on a published build');
+          } else {
+            core.info('✅ Docker image settings resolved');
+          }
+
+    - name: "Check AWS credentials for CloudFormation validation"
+      id: cfn_credentials
+      if: |-
+        steps.check_files.outputs.DOTNET_EXIST == 'true' &&
+        steps.check_files.outputs.CLOUDFORMATION_EXIST == 'true' &&
+        inputs.cloud-formation-deploy == 'true' &&
+        steps.docker_image.outputs.app-name != '' &&
+        inputs.publish == 'true'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        AWS_KEY_ID: "${{inputs.aws-access-key-id}}"
+        AWS_SECRET_KEY: "${{inputs.aws-secret-access-key}}"
+        ACTOR: "${{github.actor}}"
+        IS_FORK: "${{github.event.pull_request.head.repo.fork}}"
+      with:
+        script: |
+          if (process.env.AWS_KEY_ID && process.env.AWS_SECRET_KEY) {
+            core.info('AWS key for CloudFormation template validation is set');
+            core.setOutput('validate', 'true');
+          } else if (process.env.ACTOR === 'dependabot[bot]' || process.env.IS_FORK === 'true') {
+            core.info('AWS key for CloudFormation template validation is not available; skipping validation');
+            core.setOutput('validate', 'false');
+          } else {
+            core.setFailed('AWS key needed for CloudFormation template validation is not set');
+          }
+
+    - name: "Configure AWS Credentials"
+      if: steps.cfn_credentials.outputs.validate == 'true'
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        aws-access-key-id: "${{inputs.aws-access-key-id}}"
+        aws-secret-access-key: "${{inputs.aws-secret-access-key}}"
+        aws-region: "${{inputs.aws-region}}"
+
+    - name: "Validate CloudFormation template"
+      if: steps.cfn_credentials.outputs.validate == 'true'
+      uses: ./.github/actions/cloudformation-validate
+      with:
+        template: "${{github.workspace}}/cloudformation.json"
+
+    - name: "Prepare results and dist folders"
+      working-directory: "${{github.workspace}}"
+      shell: bash
+      run: |
+        mkdir -p "$GITHUB_WORKSPACE/results" "$GITHUB_WORKSPACE/dist"
+
+    - name: "Install Build tools"
+      uses: ./.github/actions/build-tools
+      with:
+        github-token: "${{inputs.github-token}}"
+        nuget-public-restore-feed-cache: "${{inputs.nuget-public-restore-feed-cache}}"
+        nuget-public-restore-feed: "${{inputs.nuget-public-restore-feed}}"
+        nuget-additional-restore-feed-release-cache: "${{inputs.nuget-additional-restore-feed-release-cache}}"
+        nuget-additional-restore-feed-prerelease-cache: "${{inputs.nuget-additional-restore-feed-prerelease-cache}}"
+        nuget-additional-restore-feed-release: "${{inputs.nuget-additional-restore-feed-release}}"
+        nuget-additional-restore-feed-prerelease: "${{inputs.nuget-additional-restore-feed-prerelease}}"
+
+    - name: "Set up QEMU"
+      if: steps.check_files.outputs.DOCKERFILE_EXIST == 'true'
+      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+    # A run that does not publish, such as a pull request from a fork, never gets the registry
+    # credentials, so its image must build from public base images; docker-setup skips the Docker Hub
+    # and AWS logins when their credentials are empty. The ghcr.io login always uses github.token,
+    # which is read-only on fork pull requests unless the repository sends write tokens to forks.
+    - name: "Configure Docker"
+      if: steps.check_files.outputs.DOCKERFILE_EXIST == 'true'
+      uses: ./.github/actions/docker-setup
+      with:
+        aws-access-key-id: "${{inputs.publish == 'true' && inputs.aws-access-key-id || ''}}"
+        aws-secret-access-key: "${{inputs.publish == 'true' && inputs.aws-secret-access-key || ''}}"
+        aws-region: "${{inputs.aws-region}}"
+        docker-container-registry: "${{inputs.docker-container-registry}}"
+        docker-username: "${{inputs.publish == 'true' && inputs.docker-username || ''}}"
+        docker-access-token: "${{inputs.publish == 'true' && inputs.docker-access-token || ''}}"
+
+# yamllint disable rule:line-length
+    - name: "Check Build Tools Requirements"
+      id: build_tools
+      shell: bash
+      run: |
+        [[ "$DOTNET_EXIST" == 'true' || "$NPM_EXIST_SRC" == 'true' || "$NPM_EXIST_ROOT" == 'true' ]] && echo 'BUILD_ENV=true' >> "$GITHUB_OUTPUT" || echo 'BUILD_ENV=false' >> "$GITHUB_OUTPUT"
+      env:
+        DOTNET_EXIST: "${{steps.check_files.outputs.DOTNET_EXIST}}"
+        NPM_EXIST_SRC: "${{steps.check_files.outputs.NPM_EXIST_SRC}}"
+        NPM_EXIST_ROOT: "${{steps.check_files.outputs.NPM_EXIST_ROOT}}"
+# yamllint enable rule:line-length
+
+    - name: "Get Unique Build Number"
+      if: inputs.build-version == ''
+      uses: ./.github/actions/build-version
+      with:
+        github-token: "${{inputs.github-token}}"
+
+    - name: "Use Allocated Build Number"
+      if: inputs.build-version != ''
+      shell: bash
+      run: |
+        case "$BUILD_VERSION_INPUT" in
+          *$'\n'*|*$'\r'*) echo "::error::build-version must not contain newlines"; exit 1;;
+        esac
+        echo "BUILD_VERSION=$BUILD_VERSION_INPUT" >> "$GITHUB_ENV"
+        echo "::notice::Using allocated build version: ${BUILD_VERSION_INPUT//[$'\r\n']/ }"
+      env:
+        BUILD_VERSION_INPUT: "${{inputs.build-version}}"
+
+    - name: "Find Pull Request for branch"
+      id: find_pull_request
+      if: steps.check_files.outputs.DOTNET_EXIST == 'true'
+      # A lookup failure (transient API error, missing pull-requests permission in a
+      # not-yet-synced consuming repo) must degrade to a non-pre-release build, not fail the build.
+      continue-on-error: true
+      uses: ./.github/actions/find-pull-request
+      with:
+        branch: "${{github.head_ref || github.ref_name}}"
+        github-token: "${{inputs.github-token}}"
+
+    - name: "Deploy check - Default"
+      shell: bash
+      run: |
+        { echo "DEPLOY=false"; echo "RELEASE=false"; } >> "$GITHUB_ENV"
+
+    - name: "Deploy check - Is main or master"
+      if: endsWith(env.BUILD_VERSION, '-main') || endsWith(env.BUILD_VERSION, '-master')
+      shell: bash
+      run: |
+        { echo "DEPLOY=true"; echo "RELEASE=false"; } >> "$GITHUB_ENV"
+
+    - name: "Deploy check - Is release branch"
+      if: "!contains(env.BUILD_VERSION, '-')"
+      shell: bash
+      run: |
+        { echo "DEPLOY=true"; echo "RELEASE=true"; } >> "$GITHUB_ENV"
+
+    - name: "Deploy check - Is Dependabot"
+      if: (github.actor == 'dependabot[bot]')
+      shell: bash
+      run: |
+        { echo "DEPLOY=false";  } >> "$GITHUB_ENV"
+
+    - name: "Install Package Builder"
+      if: |-
+        steps.check_files.outputs.NPM_EXIST_SRC == 'true' &&
+        steps.check_files.outputs.NPM_SIGNING_EXIST == 'true' &&
+        inputs.publish == 'true'
+      uses: ./.github/actions/dotnet-tool
+      with:
+        tool-name: "FunFair.Content.Packager.Cmd"
+        tool-version: "${{inputs.npm-production-packager-version}}"
+
+    - name: "Install Package Store Signer"
+      if: |-
+        steps.check_files.outputs.NPM_EXIST_SRC == 'true' &&
+        steps.check_files.outputs.NPM_SIGNING_EXIST == 'true' &&
+        inputs.publish == 'true'
+      uses: ./.github/actions/dotnet-tool
+      with:
+        tool-name: "FunFair.Content.PackageSigner.Cmd"
+        tool-version: "${{inputs.npm-production-packager-version}}"
+
+    - name: "Install Changelog Tool"
+      if: steps.build_tools.outputs.BUILD_ENV == 'true'
+      uses: ./.github/actions/dotnet-tool
+      with:
+        tool-name: "Credfeto.Changelog.Cmd"
+        tool-version: "latest"
+
+    - name: "Create Release Notes"
+      if: steps.build_tools.outputs.BUILD_ENV == 'true'
+      uses: ./.github/actions/dotnet-tool-run
+      with:
+        working-directory: "${{github.workspace}}"
+        tool-name: "changelog"
+        tool-arguments: |
+          --changelog
+          ${{github.workspace}}/CHANGELOG.md
+          --extract
+          RELEASE_NOTES.md
+          --version
+          ${{env.BUILD_VERSION}}
+
+    - name: "Read Release Notes"
+      id: release_notes
+      if: steps.build_tools.outputs.BUILD_ENV == 'true'
+      shell: bash
+      working-directory: "${{github.workspace}}"
+      run: |
+        if [ -f RELEASE_NOTES.md ]; then
+          delim="RELEASE_NOTES_EOF_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "RELEASE_NOTES<<$delim"
+            cat RELEASE_NOTES.md
+            echo
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+        fi
+
+    ############################################################################################################
+    # DOTNET BUILD
+    ############################################################################################################
+    - name: "Dotnet: Build"
+      if: steps.check_files.outputs.DOTNET_EXIST == 'true'
+      uses: ./.github/actions/dotnet
+      with:
+        production-build: "${{inputs.production-build}}"
+        build-version: "${{env.BUILD_VERSION}}"
+        release-notes: "${{steps.release_notes.outputs.RELEASE_NOTES}}"
+        release: "${{env.RELEASE}}"
+        pre-release-build: "${{steps.find_pull_request.outputs.pre-release-build || 'false'}}"
+        is-template: "${{steps.visibility.outputs.is-template}}"
+        build-sql: "${{steps.check_files.outputs.SQL_EXIST}}"
+        db-folder: "${{github.workspace}}/db"
+        nuget-pack: "${{inputs.nuget-pack}}"
+        nuget-feed: "${{inputs.nuget-feed}}"
+        nuget-feed-type: "${{inputs.publish == 'true' && inputs.nuget-feed-type || ''}}"
+        nuget-username: "${{inputs.nuget-username}}"
+        sleet-config: "${{inputs.sleet-config}}"
+        sleet-feed: "${{inputs.sleet-feed}}"
+        github-token: "${{inputs.github-token}}"
+        project-to-publish: "${{steps.docker_image.outputs.project-to-publish}}"
+        dotnet-docker-platform: "${{steps.docker_image.outputs.docker-platform}}"
+
+    ############################################################################################################
+    # Merge and summarise Roslyn analyzer SARIF files
+    ############################################################################################################
+    - name: "Merge Roslyn analyzer SARIF files"
+      # Each project's ErrorLog writes its own file (a shared path would have each project's
+      # compile overwrite the last), so merge them into one before upload: code scanning
+      # rejects a directory upload containing multiple files from the same tool.
+      if: |-
+        !cancelled() &&
+        steps.check_files.outputs.DOTNET_EXIST == 'true'
+      uses: ./.github/actions/sarif-merge
+      with:
+        glob: "*.sarif"
+        exclude: "*.Tests.sarif"
+        output: "DotNet.sarif"
+
+    - name: "Summarise Roslyn analyzer findings"
+      if: |-
+        !cancelled() &&
+        steps.check_files.outputs.DOTNET_EXIST == 'true'
+      uses: ./.github/actions/sarif-summary
+      with:
+        title: "Roslyn analyzer findings"
+        glob: "DotNet.sarif"
+        pr-number: "${{steps.find_pull_request.outputs.number}}"
+        pr-lookup-done: "${{steps.find_pull_request.outcome != 'skipped'}}"
+        github-token: "${{inputs.github-token}}"
+
+    ############################################################################################################
+    # NPM BUILD
+    ############################################################################################################
+    - name: "Npm: Build"
+      if: steps.check_files.outputs.NPM_EXIST_SRC == 'true' || steps.check_files.outputs.NPM_EXIST_ROOT == 'true'
+      uses: ./.github/actions/npm
+      with:
+        build-version: "${{env.BUILD_VERSION}}"
+        npm-content-package-wallet-password: "${{inputs.npm-content-package-wallet-password}}"
+        npm-package-store-signing-wallet: "${{inputs.npm-package-store-signing-wallet}}"
+        npm-package-store-signing-wallet-password: "${{inputs.npm-package-store-signing-wallet-password}}"
+        npm-signing: "${{inputs.publish == 'true' && steps.check_files.outputs.NPM_SIGNING_EXIST || 'false'}}"
+        npm-registry: "${{inputs.npm-registry}}"
+        npm-cache-cert: "${{inputs.npm-cache-cert}}"
+        project-to-publish: "${{inputs.project-to-publish}}"
+
+    ############################################################################################################
+    # DEPLOY TO DOCKER
+    ############################################################################################################
+
+    - name: "Docker"
+      shell: bash
+      run: |
+        echo "CSPROJ_EXIST: $CSPROJ_EXIST"
+        echo "SLN_EXIST: $SLN_EXIST"
+        echo "DOCKERFILE_EXIST: $DOCKERFILE_EXIST"
+        echo "HEALTHCHECK_EXIST: $HEALTHCHECK_EXIST"
+        echo "DOCKER_APP_OWNER: ${DOCKER_APP_OWNER//[$'\r\n']/ }"
+        echo "DOCKER_APP_NAME: ${DOCKER_APP_NAME//[$'\r\n']/ }"
+        echo "DEPLOY: $DEPLOY"
+        echo "Registry: ${DOCKER_CONTAINER_REGISTRY//[$'\r\n']/ }"
+      env:
+        CSPROJ_EXIST: "${{steps.check_files.outputs.CSPROJ_EXIST}}"
+        SLN_EXIST: "${{steps.check_files.outputs.SLN_EXIST}}"
+        DOCKERFILE_EXIST: "${{steps.check_files.outputs.DOCKERFILE_EXIST}}"
+        HEALTHCHECK_EXIST: "${{steps.check_files.outputs.HEALTHCHECK_EXIST}}"
+        DOCKER_APP_OWNER: "${{steps.docker_image.outputs.app-owner}}"
+        DOCKER_APP_NAME: "${{steps.docker_image.outputs.app-name}}"
+        DOCKER_CONTAINER_REGISTRY: "${{inputs.docker-container-registry}}"
+
+    - name: "Copy docker: Dockerfile"
+      if: |-
+        steps.check_files.outputs.DOTNET_EXIST == 'true' &&
+        steps.check_files.outputs.DOCKERFILE_EXIST == 'true'
+      shell: bash
+      run: cp "$GITHUB_WORKSPACE/Dockerfile" "$GITHUB_WORKSPACE/server-dist/$DOTNET_DOCKER_PLATFORM"
+      env:
+        DOTNET_DOCKER_PLATFORM: "${{steps.docker_image.outputs.docker-platform}}"
+
+    - name: "Copy docker: healthcheck"
+      if: |-
+        steps.check_files.outputs.DOTNET_EXIST == 'true' &&
+        steps.check_files.outputs.DOCKERFILE_EXIST == 'true' &&
+        steps.check_files.outputs.HEALTHCHECK_EXIST == 'true'
+      shell: bash
+      run: cp "$GITHUB_WORKSPACE/healthcheck" "$GITHUB_WORKSPACE/server-dist/$DOTNET_DOCKER_PLATFORM"
+      env:
+        DOTNET_DOCKER_PLATFORM: "${{steps.docker_image.outputs.docker-platform}}"
+
+    - name: "Dotnet: Build Docker Container"
+      if: |-
+        steps.check_files.outputs.DOTNET_EXIST == 'true' &&
+        steps.check_files.outputs.DOCKERFILE_EXIST == 'true'
+      uses: ./.github/actions/docker-build-to-registry
+      with:
+        deploy: "${{inputs.publish == 'true' && env.DEPLOY || 'false'}}"
+        build-version: "${{env.BUILD_VERSION}}"
+        build-tag: "${{inputs.build-tag}}"
+        app-owner: "${{steps.docker_image.outputs.app-owner}}"
+        app-name: "${{steps.docker_image.outputs.app-name}}"
+        docker-container-registry: "${{inputs.docker-container-registry}}"
+        container-source: "${{github.workspace}}/server-dist/${{steps.docker_image.outputs.docker-platform}}"
+        container-platform: "${{steps.docker_image.outputs.container-platform}}"
+
+    - name: "Dotnet: SQL Deploy"
+      if: |-
+        steps.check_files.outputs.DOTNET_EXIST == 'true' &&
+        steps.check_files.outputs.SQL_EXIST == 'true' &&
+        inputs.cloud-formation-deploy == 'true' &&
+        steps.docker_image.outputs.app-name != '' &&
+        inputs.sql-server != '' &&
+        inputs.sql-db != '' &&
+        inputs.sql-user != '' &&
+        inputs.sql-password != '' &&
+        env.DEPLOY == 'true' &&
+        inputs.publish == 'true'
+      uses: ./.github/actions/database-deploy
+      with:
+        sql-server: "${{inputs.sql-server}}"
+        sql-db: "${{inputs.sql-db}}"
+        sql-user: "${{inputs.sql-user}}"
+        sql-password: "${{inputs.sql-password}}"
+
+    - name: "Dotnet: Deploy Check"
+      shell: bash
+      run: |
+        echo ">>Deploy Config Check<<"
+        echo "CSPROJ_EXIST: $CSPROJ_EXIST"
+        echo "SLN_EXIST: $SLN_EXIST"
+        echo "CLOUDFORMATION_EXIST: $CLOUDFORMATION_EXIST"
+        echo "CLOUD_FORMATION_DEPLOY: ${CLOUD_FORMATION_DEPLOY//[$'\r\n']/ }"
+        echo "DOCKER_APP_NAME: ${DOCKER_APP_NAME//[$'\r\n']/ }"
+        echo "NPM_SIGNING_EXIST: $NPM_SIGNING_EXIST"
+        echo "DEPLOY: $DEPLOY"
+      env:
+        CSPROJ_EXIST: "${{steps.check_files.outputs.CSPROJ_EXIST}}"
+        SLN_EXIST: "${{steps.check_files.outputs.SLN_EXIST}}"
+        CLOUDFORMATION_EXIST: "${{steps.check_files.outputs.CLOUDFORMATION_EXIST}}"
+        CLOUD_FORMATION_DEPLOY: "${{inputs.cloud-formation-deploy}}"
+        DOCKER_APP_NAME: "${{steps.docker_image.outputs.app-name}}"
+        NPM_SIGNING_EXIST: "${{steps.check_files.outputs.NPM_SIGNING_EXIST}}"
+
+    - name: "Dotnet: Cloudformation Deploy"
+      if: |-
+        steps.check_files.outputs.DOTNET_EXIST == 'true' &&
+        steps.check_files.outputs.CLOUDFORMATION_EXIST == 'true' &&
+        inputs.cloud-formation-deploy == 'true' &&
+        steps.docker_image.outputs.app-name != '' &&
+        env.DEPLOY == 'true' &&
+        inputs.publish == 'true'
+      uses: ./.github/actions/dispatch-deploy
+      with:
+        cloud-formation-stack: "${{inputs.cloud-formation-stack}}"
+        cloud-formation-template-file: "cloudformation.json"
+        build-version: "${{env.BUILD_VERSION}}"
+        docker-app-owner: "${{steps.docker_image.outputs.app-owner}}"
+        docker-app-name: "${{steps.docker_image.outputs.app-name}}"
+        api-host: "${{inputs.api-host}}"
+        api-prefix: "${{inputs.api-prefix}}"
+        aws-load-balancer-hostname: "${{inputs.aws-load-balancer-hostname}}"
+        aws-load-balancer-priority: "${{inputs.aws-load-balancer-priority}}"
+        docker-container-registry: "${{inputs.docker-container-registry}}"
+        github-token: "${{inputs.github-token}}"
+
+    - name: "Dotnet: NPM Deploy"
+      if: |-
+        (steps.check_files.outputs.NPM_EXIST_SRC == 'true' || steps.check_files.outputs.NPM_EXIST_ROOT == 'true') &&
+        steps.check_files.outputs.NPM_SIGNING_EXIST == 'true' &&
+        env.DEPLOY == 'true' &&
+        inputs.publish == 'true'
+      uses: ./.github/actions/sleet
+      with:
+        sleet-config: "${{inputs.sleet-config}}"
+        sleet-feed: "${{inputs.sleet-feed}}"
+
+    ############################################################################################################
+    # Create GitHub Release
+    ############################################################################################################
+    - name: "Create Release"
+      if: |-
+        steps.build_tools.outputs.BUILD_ENV == 'true' &&
+        inputs.create-release == 'true' &&
+        inputs.publish == 'true'
+      uses: ./.github/actions/create-release
+      with:
+        github-token: "${{inputs.github-token}}"
+        version: "${{env.BUILD_VERSION}}"
+        release-notes-file: "RELEASE_NOTES.md"
+
+    ############################################################################################################
+    # Software Bill of materials
+    ############################################################################################################
+    - name: "Software Bill of materials"
+      if: steps.build_tools.outputs.BUILD_ENV == 'true'
+      uses: ./.github/actions/sbom
+      with:
+        repo-visibility: "${{steps.repo-visibility.outputs.value}}"
+
+    ############################################################################################################
+    # Upload Sarif files to GitHub
+    ############################################################################################################
+    - name: "Upload SARIF file for diagnostics"
+      uses: ./.github/actions/sarif
+      with:
+        repo-visibility: "${{steps.repo-visibility.outputs.value}}"
+        repo-fork: >-
+          ${{steps.visibility.outputs.is-fork == 'true'
+          || (github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name != github.repository)}}
