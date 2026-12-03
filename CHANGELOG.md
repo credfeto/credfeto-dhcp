@@ -11,6 +11,10 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ## [Unreleased]
 ### Security
 ### Added
+- Native Kea DHCPv4 hot-standby HA on the six dhcp VMs, rendered and applied by ./update (#1)
+- IoT subnet (VLAN 5) with per-host leg, firewalld zone and reservations kept out of the repo
+- Kea systemd sandbox, telegraf statistics input and a dnsmasq lease import script
+- CI renders the sample config and validates it with kea-dhcp4 -t
 ### Fixed
 ### Changed
 ### Deprecated

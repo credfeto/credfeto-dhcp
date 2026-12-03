@@ -1,0 +1,10 @@
+[Unit]
+Description=Apply the credfeto-dhcp repo (Kea DHCP) to this host
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# ./update re-reads this from the checkout; @REPO_DIR@ is filled in by
+# ./update when it installs this unit.
+ExecStart=@REPO_DIR@/update
