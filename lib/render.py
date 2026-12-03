@@ -199,13 +199,23 @@ def kea_subnet(name, subnet, iface, rows):
     }
 
 
+def this_host_name(env):
+    """This host's FULL name: DHCP_HOST_NAME if set, else the node name.
+
+    Hosts are identified by their full name only (short names can repeat
+    across VLANs), so there is no fallback between the two forms.
+    """
+    return env.get("DHCP_HOST_NAME", "") or os.uname().nodename
+
+
 def ha_hooks(env, ha):
     """The lease_cmds and HA hook entries for this host."""
-    me = env.get("DHCP_HOST_NAME", "")
+    me = this_host_name(env)
     names = [peer["name"] for peer in ha["peers"]]
     if me not in names:
         raise RenderError(
-            f"DHCP_HOST_NAME '{me}' is not a peer in config/ha.json"
+            f"this host's full name '{me}' is not a peer in config/ha.json "
+            "(peers are full host names; set DHCP_HOST_NAME or fix ha.json)"
         )
     roles = [peer["role"] for peer in ha["peers"]]
     if any(role not in VALID_ROLES for role in roles):
@@ -381,7 +391,7 @@ def render(repo, env_path, reservations_path, out):
             os.path.join(out, "networkd", f"{name}.network"),
             network_file(name, mac, address),
         )
-    me = env.get("DHCP_HOST_NAME", "")
+    me = this_host_name(env)
     write_text(
         os.path.join(out, "peers.txt"),
         "".join(

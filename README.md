@@ -8,12 +8,12 @@ Each VM checks this repo out in root's home directory and runs `./update`, like 
 
 | Host | HA role | Management (eth0) | IoT leg (VLAN 5) |
 | --- | --- | --- | --- |
-| dhcp-01 | backup | 192.168.150.61 | 192.168.34.246 |
-| dhcp-02 | backup | 192.168.150.62 | 192.168.34.247 |
-| dhcp-03 | backup | 192.168.150.63 | 192.168.34.248 |
-| dhcp-04 | primary | 192.168.150.64 | 192.168.34.249 |
-| dhcp-05 | standby | 192.168.150.65 | 192.168.34.250 |
-| dhcp-06 | backup | 192.168.150.66 | 192.168.34.251 |
+| dhcp-01.lan | backup | 192.168.150.61 | 192.168.34.246 |
+| dhcp-02.lan | backup | 192.168.150.62 | 192.168.34.247 |
+| dhcp-03.lan | backup | 192.168.150.63 | 192.168.34.248 |
+| dhcp-04.lan | primary | 192.168.150.64 | 192.168.34.249 |
+| dhcp-05.lan | standby | 192.168.150.65 | 192.168.34.250 |
+| dhcp-06.lan | backup | 192.168.150.66 | 192.168.34.251 |
 
 ## What lives where
 
@@ -21,7 +21,7 @@ Each VM checks this repo out in root's home directory and runs `./update`, like 
 | --- | --- | --- |
 | `config/subnets.json` | yes | Each network: id, subnet, pool, routers, DNS servers, NTP, lease time, and the optional `domain-name` / `domain-search` |
 | `config/ha.json` | yes | The HA peers: name, management address, role, and the peer port |
-| `.env` | **no** | This host: `DHCP_HOST_NAME`, `DHCP_SERVE` and one `DHCP_LEG_<NAME>_MAC` / `_ADDRESS` per leg. See `.env.example` |
+| `.env` | **no** | This host: `DHCP_HOST_NAME` (optional, its full name; defaults to the node name), `DHCP_SERVE` and one `DHCP_LEG_<NAME>_MAC` / `_ADDRESS` per leg. See `.env.example` |
 | `local/reservations.csv` | **no** | Static reservations, `mac,ip,hostname` per line (`#` comments). The site's MACs and names never go in the repo |
 
 `./update` works, and serves the pool, when `local/reservations.csv` is missing or empty. A reservation outside every served subnet is skipped with a warning.
@@ -42,6 +42,7 @@ Idempotent, run by `credfeto-dhcp-update.timer` every 15 minutes (randomised) an
 - `kea-dhcp4` only (no DHCPv6, no DDNS: names come from credfeto-dns).
 - Raw sockets on the client legs only, never on eth0.
 - Leases in a memfile (`/var/lib/kea/kea-leases4.csv`) with LFC every hour.
+- **HA peers are full host names** (`dhcp-04.lan`), matched against this host's full name (`DHCP_HOST_NAME`, else `uname -n`) with no short-name fallback: `./update` fails, leaving the running config in place, if the name isn't in `config/ha.json`. When the hosts move to their zone names, update `config/ha.json` in the same change.
 - **HA:** `libdhcp_ha.so` and `libdhcp_lease_cmds.so`, hot-standby. dhcp-04 is primary, dhcp-05 standby, the other four backups: they receive every lease update and can be promoted. Peer traffic uses the management addresses on TCP 8000, through the DHCPv4 server's own HTTP listener (`http-dedicated-listener`), so there is no control agent.
   - `heartbeat-delay` 10 s: how often the active servers check each other.
   - `max-response-delay` 60 s: how long without a heartbeat before the partner counts as unresponsive.

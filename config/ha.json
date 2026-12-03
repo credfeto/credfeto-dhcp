@@ -2,11 +2,11 @@
   "port": 8000,
   "mode": "hot-standby",
   "peers": [
-    { "name": "dhcp-01", "address": "192.168.150.61", "role": "backup" },
-    { "name": "dhcp-02", "address": "192.168.150.62", "role": "backup" },
-    { "name": "dhcp-03", "address": "192.168.150.63", "role": "backup" },
-    { "name": "dhcp-04", "address": "192.168.150.64", "role": "primary" },
-    { "name": "dhcp-05", "address": "192.168.150.65", "role": "standby" },
-    { "name": "dhcp-06", "address": "192.168.150.66", "role": "backup" }
+    { "name": "dhcp-01.lan", "address": "192.168.150.61", "role": "backup" },
+    { "name": "dhcp-02.lan", "address": "192.168.150.62", "role": "backup" },
+    { "name": "dhcp-03.lan", "address": "192.168.150.63", "role": "backup" },
+    { "name": "dhcp-04.lan", "address": "192.168.150.64", "role": "primary" },
+    { "name": "dhcp-05.lan", "address": "192.168.150.65", "role": "standby" },
+    { "name": "dhcp-06.lan", "address": "192.168.150.66", "role": "backup" }
   ]
 }
