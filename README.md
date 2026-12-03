@@ -8,12 +8,12 @@ Each VM checks this repo out in root's home directory and runs `./update`, like 
 
 | Host | HA role | Management (eth0) | IoT leg (VLAN 5) |
 | --- | --- | --- | --- |
-| dhcp-01.lan | backup | 192.168.150.61 | 192.168.34.246 |
-| dhcp-02.lan | backup | 192.168.150.62 | 192.168.34.247 |
-| dhcp-03.lan | backup | 192.168.150.63 | 192.168.34.248 |
-| dhcp-04.lan | primary | 192.168.150.64 | 192.168.34.249 |
-| dhcp-05.lan | standby | 192.168.150.65 | 192.168.34.250 |
-| dhcp-06.lan | backup | 192.168.150.66 | 192.168.34.251 |
+| dhcp-01.servers.lan | backup | 192.168.150.61 | 192.168.34.246 |
+| dhcp-02.servers.lan | backup | 192.168.150.62 | 192.168.34.247 |
+| dhcp-03.servers.lan | backup | 192.168.150.63 | 192.168.34.248 |
+| dhcp-04.servers.lan | primary | 192.168.150.64 | 192.168.34.249 |
+| dhcp-05.servers.lan | standby | 192.168.150.65 | 192.168.34.250 |
+| dhcp-06.servers.lan | backup | 192.168.150.66 | 192.168.34.251 |
 
 ## What lives where
 
@@ -42,7 +42,7 @@ Idempotent, run by `credfeto-dhcp-update.timer` every 15 minutes (randomised) an
 - `kea-dhcp4` only (no DHCPv6, no DDNS: names come from credfeto-dns).
 - Raw sockets on the client legs only, never on eth0.
 - Leases in a memfile (`/var/lib/kea/kea-leases4.csv`) with LFC every hour.
-- **HA peers are full host names** (`dhcp-04.lan`), matched against this host's full name (`DHCP_HOST_NAME`, else `uname -n`) with no short-name fallback: `./update` fails, leaving the running config in place, if the name isn't in `config/ha.json`. When the hosts move to their zone names, update `config/ha.json` in the same change.
+- **HA peers are full host names** (`dhcp-04.servers.lan`), matched against this host's full name (`DHCP_HOST_NAME`, else `uname -n`) with no short-name fallback: `./update` fails, leaving the running config in place, if the name isn't in `config/ha.json`. When the hosts move to their zone names, update `config/ha.json` in the same change.
 - **HA:** `libdhcp_ha.so` and `libdhcp_lease_cmds.so`, hot-standby. dhcp-04 is primary, dhcp-05 standby, the other four backups: they receive every lease update and can be promoted. Peer traffic uses the management addresses on TCP 8000, through the DHCPv4 server's own HTTP listener (`http-dedicated-listener`), so there is no control agent.
   - `heartbeat-delay` 10 s: how often the active servers check each other.
   - `max-response-delay` 60 s: how long without a heartbeat before the partner counts as unresponsive.
