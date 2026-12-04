@@ -1,19 +1,41 @@
 # credfeto-dhcp
 
-ISC Kea DHCPv4, run natively (Arch package `kea`, systemd, no containers) on six Arch VMs in a hot-standby HA cluster, to take DHCP off OPNsense. Phase 1 serves the IoT network only; adding another network is a config change.
+ISC Kea DHCPv4, run natively (Arch package `kea`, systemd, no containers) on six Arch VMs in a hot-standby HA cluster, to take DHCP off OPNsense. It serves every client network except Servers (see [Served networks](#served-networks)); adding another network is a config change.
 
 Each VM checks this repo out in root's home directory and runs `./update`, like the other credfeto service repos. The fleet baseline (credfeto-setup-arch-vm: SSH, firewalld, telegraf, journal upload, patching) is already on the hosts.
 
 ## Hosts
 
-| Host | HA role | Management (eth0) | IoT leg (VLAN 5) |
+| Host | HA role | Management (eth0) | Client legs (every served network) |
 | --- | --- | --- | --- |
-| dhcp-01.servers.lan | backup | 192.168.150.61 | 192.168.34.246 |
-| dhcp-02.servers.lan | backup | 192.168.150.62 | 192.168.34.247 |
-| dhcp-03.servers.lan | backup | 192.168.150.63 | 192.168.34.248 |
-| dhcp-04.servers.lan | primary | 192.168.150.64 | 192.168.34.249 |
-| dhcp-05.servers.lan | standby | 192.168.150.65 | 192.168.34.250 |
-| dhcp-06.servers.lan | backup | 192.168.150.66 | 192.168.34.251 |
+| dhcp-01.servers.lan | backup | 192.168.150.61 | 192.168.x.246 |
+| dhcp-02.servers.lan | backup | 192.168.150.62 | 192.168.x.247 |
+| dhcp-03.servers.lan | backup | 192.168.150.63 | 192.168.x.248 |
+| dhcp-04.servers.lan | primary | 192.168.150.64 | 192.168.x.249 |
+| dhcp-05.servers.lan | standby | 192.168.150.65 | 192.168.x.250 |
+| dhcp-06.servers.lan | backup | 192.168.150.66 | 192.168.x.251 |
+
+## Served networks
+
+| Name | Network | Subnet | Lease |
+| --- | --- | --- | --- |
+| `lan` | LAN (untagged) | 192.168.10.0/24 | 7 days |
+| `dns` | DNS VLAN 2 | 192.168.42.0/24 | 7 days |
+| `printers` | Printers VLAN 4 | 192.168.66.0/24 | 7 days |
+| `iot` | IoT VLAN 5 | 192.168.34.0/24 | 7 days |
+| `cctv` | CCTV VLAN 6 | 192.168.60.0/24 | 7 days |
+| `mainwifi` | MainWifi VLAN 8 | 192.168.80.0/24 | 1 day |
+| `work` | Work VLAN 9 | 192.168.90.0/24 | 7 days |
+| `storage` | Storage VLAN 22 | 192.168.220.0/24 | 7 days |
+
+Every pool is `.41 - .245`, and the subnet `id` is the third octet. MainWifi keeps dnsmasq's 1-day lease.
+
+**Servers (VLAN 3, 192.168.150.0/24) is deliberately not served.** It is the hosts' own management network on eth0,
+which `render.py` refuses as a leg, so dnsmasq on OPNsense still serves DHCP there.
+
+**Reserve in-pool static hosts.** Kea does not ping-check an address before offering it. Any host with a static address
+inside a pool (for example dns-01..06, 192.168.42.101-106) needs a line in `local/reservations.csv`, or Kea can hand its
+address to another client.
 
 ## What lives where
 
@@ -47,7 +69,7 @@ Idempotent, run by `credfeto-dhcp-update.timer` every 15 minutes (randomised) an
   - `heartbeat-delay` 10 s: how often the active servers check each other.
   - `max-response-delay` 60 s: how long without a heartbeat before the partner counts as unresponsive.
   - `max-ack-delay` 5 s and `max-unacked-clients` 5: the standby also has to see 5 clients go unanswered for over 5 s before it takes over (`partner-down`), so a brief network blip between the peers doesn't cause a failover.
-- **Per subnet:** `authoritative`, `match-client-id: false` (clients are identified by MAC, so a device that changes or drops its client-id keeps one lease), `valid-lifetime` 604800 (7 days), renew and rebind at Kea's defaults (50% and 87.5%).
+- **Per subnet:** `authoritative`, `match-client-id: false` (clients are identified by MAC, so a device that changes or drops its client-id keeps one lease), `valid-lifetime` from `config/subnets.json` (7 days, MainWifi 1 day), renew and rebind at Kea's defaults (50% and 87.5%).
 - **Options:** `routers`, all six DNS servers (rotated per subnet so the load spreads), `ntp-servers` (the subnet's router, which runs ntpd), plus `domain-name` and `domain-search` only where the subnet sets them. IoT sends neither: IoT clients are refused every `*.lan` zone, so a search domain only adds refused lookups. Never use `internal` or `markridgwell.com` as a search domain.
 - **Control socket:** `/run/kea/kea4-ctrl-socket`. `/usr/local/libexec/credfeto-dhcp/keactl.py <command> [json-arguments]` sends one command, for example `keactl.py status-get`.
 - **Logging:** the journal, at INFO. INFO logs each offer and lease allocation, release and decline per client. Setting `DHCP_LOG_PACKETS=1` in `.env` also logs every received packet (`kea-dhcp4.packets` at debug level 40); expect a lot more volume.
