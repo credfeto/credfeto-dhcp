@@ -15,6 +15,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - IoT subnet (VLAN 5) with per-host leg, firewalld zone and reservations kept out of the repo
 - Kea systemd sandbox, telegraf statistics input and a dnsmasq lease import script
 - CI renders the sample config and validates it with kea-dhcp4 -t
+- Serve LAN, DNS, Printers, CCTV, MainWifi, Work and Storage subnets as well as IoT (#4)
 ### Fixed
 ### Changed
 ### Deprecated
