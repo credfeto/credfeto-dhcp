@@ -33,9 +33,9 @@ Every pool is `.41 - .245`, and the subnet `id` is the third octet. MainWifi kee
 **Servers (VLAN 3, 192.168.150.0/24) is deliberately not served.** It is the hosts' own management network on eth0,
 which `render.py` refuses as a leg, so dnsmasq on OPNsense still serves DHCP there.
 
-**Reserve in-pool static hosts.** Kea does not ping-check an address before offering it. Any host with a static address
-inside a pool (for example dns-01..06, 192.168.42.101-106) needs a line in `local/reservations.csv`, or Kea can hand its
-address to another client.
+**Reserve in-pool static hosts.** Kea pings a free address before offering it (see Ping check below), but a host that
+is switched off doesn't answer. Any host with a static address inside a pool (for example dns-01..06,
+192.168.42.101-106) needs a line in `local/reservations.csv`, or Kea can hand its address to another client.
 
 ## What lives where
 
@@ -69,11 +69,12 @@ Idempotent, run by `credfeto-dhcp-update.timer` every 15 minutes (randomised) an
   - `heartbeat-delay` 10 s: how often the active servers check each other.
   - `max-response-delay` 60 s: how long without a heartbeat before the partner counts as unresponsive.
   - `max-ack-delay` 5 s and `max-unacked-clients` 5: the standby also has to see 5 clients go unanswered for over 5 s before it takes over (`partner-down`), so a brief network blip between the peers doesn't cause a failover.
+- **Ping check:** `libdhcp_ping_check.so` pings a free address (one ICMP echo, 100 ms timeout) before offering it. An address that answers is not offered: Kea declines it, logs `PING_CHECK_...` and offers the next free one. This guards statically addressed hosts that sit inside a pool but have no reservation. It is skipped for reserved or active leases, and for a renewing owner within 60 s (`ping-cltt-secs`) of its last lease. A declined lease reaches the HA peers through `libdhcp_ha.so`'s `lease4_server_decline` callout. The parameters are the ARM defaults, set explicitly in `lib/render.py`. Reserve any in-pool static host in `local/reservations.csv` anyway: a host that is switched off doesn't answer a ping.
 - **Per subnet:** `authoritative`, `match-client-id: false` (clients are identified by MAC, so a device that changes or drops its client-id keeps one lease), `valid-lifetime` from `config/subnets.json` (7 days, MainWifi 1 day), renew and rebind at Kea's defaults (50% and 87.5%).
 - **Options:** `routers`, all six DNS servers (rotated per subnet so the load spreads), `ntp-servers` (the subnet's router, which runs ntpd), plus `domain-name` and `domain-search` only where the subnet sets them. IoT sends neither: IoT clients are refused every `*.lan` zone, so a search domain only adds refused lookups. Never use `internal` or `markridgwell.com` as a search domain.
 - **Control socket:** `/run/kea/kea4-ctrl-socket`. `/usr/local/libexec/credfeto-dhcp/keactl.py <command> [json-arguments]` sends one command, for example `keactl.py status-get`.
 - **Logging:** the journal, at INFO. INFO logs each offer and lease allocation, release and decline per client. Setting `DHCP_LOG_PACKETS=1` in `.env` also logs every received packet (`kea-dhcp4.packets` at debug level 40); expect a lot more volume.
-- **Sandbox:** `systemd/kea-dhcp4.service.d/hardening.conf` (NoNewPrivileges, CAP_NET_RAW and CAP_NET_BIND_SERVICE only, `ProtectSystem=strict` with write access to `/var/lib/kea`, `/run/kea` and `/run/lock/kea` only, kernel and device protections, the `@system-service` system call filter, and address families including `AF_PACKET` for the raw sockets). `systemd-analyze security` scores the merged unit 1.6 OK, against 6.7 for the package's unit alone.
+- **Sandbox:** `systemd/kea-dhcp4.service.d/hardening.conf` (NoNewPrivileges, CAP_NET_RAW (raw DHCP and ping-check ICMP sockets) and CAP_NET_BIND_SERVICE only, `ProtectSystem=strict` with write access to `/var/lib/kea`, `/run/kea` and `/run/lock/kea` only, kernel and device protections, the `@system-service` system call filter, and address families including `AF_PACKET` for the raw sockets). `systemd-analyze security` scores the merged unit 1.6 OK, against 6.7 for the package's unit alone.
 
 ## Network legs and firewall
 
@@ -82,6 +83,7 @@ Each served network has its own NIC (eth1, later eth2 and so on), untagged insid
 firewalld:
 
 - **A zone per leg** (`dhcp-<name>`, target REJECT) bound to that interface. It allows only the `dhcp` service, with no masquerade and no forwarding.
+- **Ping-check replies** need no rule: the echo reply to Kea's own echo request is a reply on a connection the host started, which firewalld accepts before any zone's target applies.
 - **The HA port** gets one rich rule per other peer on eth0's zone, accepting TCP 8000 from that peer's management address only. Rules for peers that have left `config/ha.json` are removed. Nothing else on eth0's zone changes.
 
 ## Monitoring

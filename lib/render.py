@@ -262,6 +262,27 @@ def ha_hooks(env, ha):
     ]
 
 
+def ping_check_hook():
+    """The ping-check hook: ICMP-probe a free address before offering it.
+
+    Kea only knows about a statically addressed host when it has a
+    reservation, so without this an in-pool static that is switched off
+    can have its address handed out. Parameters are the ARM defaults,
+    spelt out. An address that answers is declined, and libdhcp_ha.so's
+    lease4_server_decline callout sends that declined lease to the peers.
+    """
+    return {
+        "library": "libdhcp_ping_check.so",
+        "parameters": {
+            "enable-ping-check": True,
+            "min-ping-requests": 1,
+            "reply-timeout": 100,
+            "ping-cltt-secs": 60,
+            "ping-channel-threads": 0,
+        },
+    }
+
+
 def loggers(env):
     """Journal (stdout) logging at INFO, packets on request."""
     result = [
@@ -316,7 +337,7 @@ def plan(repo, env_path, reservations_path):
         if not NAME_RE.match(name):
             raise RenderError(f"subnet name '{name}' must match {NAME_RE}")
     rows = read_reservations(reservations_path)
-    hooks = ha_hooks(env, ha)
+    hooks = ha_hooks(env, ha) + [ping_check_hook()]
 
     legs = []
     kea_subnets = []
