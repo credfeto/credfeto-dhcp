@@ -63,6 +63,19 @@ python3 "${repo_dir}/lib/render.py" \
     --reservations "${repo_dir}/local/reservations.csv" \
     --out "${work}" || die "Render failed; nothing changed"
 
+# The management NIC (default route) is only ever touched to open DHCP on
+# it, and only for a subnet render.py placed there (DHCP_LEG_<NAME>_IFACE).
+mgmt_iface=$(ip -o route show default | awk '{print $5; exit}')
+[ -n "${mgmt_iface}" ] || die "No default route: cannot find the management interface"
+while read -r name iface; do
+    [ "${iface}" = "${mgmt_iface}" ] \
+        || die "'${name}' is set to be served on ${iface}, but the management interface is ${mgmt_iface}"
+done < "${work}/mgmt-legs.txt"
+while read -r name iface; do
+    [ "${iface}" != "${mgmt_iface}" ] \
+        || die "'${name}' leg is the management interface ${mgmt_iface}; nothing changed"
+done < "${work}/legs.txt"
+
 # 4. Validate before touching anything live.
 info "Validating the Kea config..."
 if ! kea-dhcp4 -t "${work}/kea-dhcp4.conf" > "${work}/check.log" 2>&1; then
@@ -111,7 +124,8 @@ if [ "${units_changed}" = "1" ]; then
 fi
 systemctl enable --now credfeto-dhcp-update.timer || die "Failed to enable the update timer"
 
-# 5d. Network legs: one networkd file per served leg, matched by MAC.
+# 5d. Network legs: one networkd file per served leg, matched by MAC. A
+#     subnet served on the management NIC gets none: eth0 stays as it is.
 info "Configuring the DHCP legs..."
 net_changed=0
 for file in "${work}"/networkd/*.network; do
@@ -138,8 +152,9 @@ if [ "${net_changed}" = "1" ]; then
 fi
 
 # 5e. Firewall: a zone per leg that only accepts DHCP, and the HA port on
-#     the management zone from the other peers only. Nothing else on the
-#     management zone is touched.
+#     the management zone from the other peers only. The management NIC
+#     never moves zone: a subnet served on it adds the dhcp service to its
+#     existing zone. Nothing else on the management zone is touched.
 info "Configuring firewalld..."
 fw_changed=0
 fw() {
@@ -185,8 +200,6 @@ for zone in $(firewall-cmd --permanent --get-zones); do
     esac
 done
 
-mgmt_iface=$(ip -o route show default | awk '{print $5; exit}')
-[ -n "${mgmt_iface}" ] || die "No default route: cannot find the management interface"
 mgmt_zone=$(firewall-cmd --get-zone-of-interface="${mgmt_iface}" 2> /dev/null || firewall-cmd --get-default-zone)
 ha_port=$(cat "${work}/ha-port.txt")
 ha_rule_tail="port port=\"${ha_port}\" protocol=\"tcp\" accept"
@@ -204,6 +217,22 @@ while IFS= read -r rule; do
     peer=$(printf '%s\n' "${rule}" | sed -n 's/.*source address="\([^"]*\)".*/\1/p')
     grep -Fqx "${peer}" "${work}/peers.txt" || fw --zone="${mgmt_zone}" --remove-rich-rule="${rule}"
 done < "${work}/rich-rules.txt"
+# DHCP on the management zone, only while a subnet is served there. The
+# marker records that ./update added the service (and to which zone), so a
+# dhcp service someone else put there is never removed.
+mgmt_dhcp_marker="${state_dir}/mgmt-dhcp-zone"
+if [ -s "${work}/mgmt-legs.txt" ]; then
+    if ! firewall-cmd --permanent --zone="${mgmt_zone}" --query-service=dhcp > /dev/null 2>&1; then
+        fw --zone="${mgmt_zone}" --add-service=dhcp
+        printf '%s\n' "${mgmt_zone}" > "${mgmt_dhcp_marker}" || die "Failed to write ${mgmt_dhcp_marker}"
+    fi
+elif [ -f "${mgmt_dhcp_marker}" ]; then
+    added_zone=$(cat "${mgmt_dhcp_marker}")
+    if firewall-cmd --permanent --zone="${added_zone}" --query-service=dhcp > /dev/null 2>&1; then
+        fw --zone="${added_zone}" --remove-service=dhcp
+    fi
+    rm -f "${mgmt_dhcp_marker}" || die "Failed to remove ${mgmt_dhcp_marker}"
+fi
 if [ "${fw_changed}" = "1" ]; then
     firewall-cmd --reload > /dev/null || die "firewall-cmd --reload failed"
 fi

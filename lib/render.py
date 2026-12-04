@@ -8,8 +8,10 @@ the output directory:
   kea-dhcp4.conf          the complete kea-dhcp4 configuration
   hooks.json              the hook libraries and their parameters, so
                           ./update can tell a reload from a restart
-  networkd/<name>.network one file per served leg
-  legs.txt                "<subnet> <interface>" per served leg
+  networkd/<name>.network one file per served leg on its own NIC
+  legs.txt                "<subnet> <interface>" per served leg on its own NIC
+  mgmt-legs.txt           "<subnet> <interface>" per subnet served on the
+                          management NIC (no networkd file, no dhcp-* zone)
   peers.txt               "<address>" per other HA peer
 
 Nothing here touches the live system: ./update validates the output with
@@ -29,6 +31,7 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 CONTROL_SOCKET = "/run/kea/kea4-ctrl-socket"
 LEASE_FILE = "/var/lib/kea/kea-leases4.csv"
 VALID_ROLES = ("primary", "standby", "backup")
+MGMT_IFACE = "eth0"
 
 
 class RenderError(Exception):
@@ -89,11 +92,26 @@ def interface_for_mac(mac):
     return None
 
 
-def leg_for(env, name):
-    """This host's leg for subnet name: (mac, address, interface)."""
+def leg_for(env, name, mgmt_address):
+    """This host's leg for subnet name: (mac, address, interface).
+
+    DHCP_LEG_<NAME>_IFACE=eth0, with no MAC or ADDRESS, serves the subnet
+    on the management NIC itself: mac is None (no networkd file is written,
+    eth0 stays as it is) and the address is this host's management address
+    from config/ha.json. eth0 is refused for any other leg.
+    """
     prefix = f"DHCP_LEG_{name.upper().replace('-', '_')}_"
     mac = env.get(prefix + "MAC", "").lower()
     address = env.get(prefix + "ADDRESS", "")
+    if env.get(prefix + "IFACE") == MGMT_IFACE:
+        if mac or address:
+            raise RenderError(
+                f"{prefix}IFACE={MGMT_IFACE} serves '{name}' on the "
+                f"management NIC: leave {prefix}MAC and {prefix}ADDRESS "
+                "unset (its address is this host's address in "
+                "config/ha.json)"
+            )
+        return None, mgmt_address, MGMT_IFACE
     if not MAC_RE.match(mac):
         raise RenderError(f"{prefix}MAC is missing or not a MAC address")
     try:
@@ -108,8 +126,12 @@ def leg_for(env, name):
             f"no interface has MAC {mac} ({prefix}MAC); set {prefix}IFACE "
             "only where the NIC is absent"
         )
-    if iface == "eth0":
-        raise RenderError(f"{prefix}: eth0 is the management NIC, never a leg")
+    if iface == MGMT_IFACE:
+        raise RenderError(
+            f"{prefix}MAC is the management NIC ({MGMT_IFACE}); to serve "
+            f"'{name}' there, set {prefix}IFACE={MGMT_IFACE} with no MAC or "
+            "ADDRESS"
+        )
     return mac, address, iface
 
 
@@ -206,6 +228,18 @@ def this_host_name(env):
     across VLANs), so there is no fallback between the two forms.
     """
     return env.get("DHCP_HOST_NAME", "") or os.uname().nodename
+
+
+def this_peer(env, ha):
+    """This host's entry in config/ha.json's peers."""
+    me = this_host_name(env)
+    for peer in ha["peers"]:
+        if peer["name"] == me:
+            return peer
+    raise RenderError(
+        f"this host's full name '{me}' is not a peer in config/ha.json "
+        "(peers are full host names; set DHCP_HOST_NAME or fix ha.json)"
+    )
 
 
 def ha_hooks(env, ha):
@@ -342,7 +376,9 @@ def plan(repo, env_path, reservations_path):
     legs = []
     kea_subnets = []
     for name in served_subnets(env, subnets):
-        mac, address, iface = leg_for(env, name)
+        mac, address, iface = leg_for(
+            env, name, this_peer(env, ha)["address"]
+        )
         check_leg_address(name, subnets[name], address)
         legs.append((name, mac, address, iface))
         kea_subnets.append(kea_subnet(name, subnets[name], iface, rows))
@@ -405,9 +441,15 @@ def render(repo, env_path, reservations_path, out):
     )
     write_text(
         os.path.join(out, "legs.txt"),
-        "".join(f"{leg[0]} {leg[3]}\n" for leg in legs),
+        "".join(f"{leg[0]} {leg[3]}\n" for leg in legs if leg[1]),
+    )
+    write_text(
+        os.path.join(out, "mgmt-legs.txt"),
+        "".join(f"{leg[0]} {leg[3]}\n" for leg in legs if not leg[1]),
     )
     for name, mac, address, _ in legs:
+        if not mac:
+            continue
         write_text(
             os.path.join(out, "networkd", f"{name}.network"),
             network_file(name, mac, address),

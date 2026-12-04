@@ -1,6 +1,6 @@
 # credfeto-dhcp
 
-ISC Kea DHCPv4, run natively (Arch package `kea`, systemd, no containers) on six Arch VMs in a hot-standby HA cluster, to take DHCP off OPNsense. It serves every client network except Servers (see [Served networks](#served-networks)); adding another network is a config change.
+ISC Kea DHCPv4, run natively (Arch package `kea`, systemd, no containers) on six Arch VMs in a hot-standby HA cluster, to take DHCP off OPNsense. It can serve every network, Servers included (see [Served networks](#served-networks)); adding another network is a config change.
 
 Each VM checks this repo out in root's home directory and runs `./update`, like the other credfeto service repos. The fleet baseline (credfeto-setup-arch-vm: SSH, firewalld, telegraf, journal upload, patching) is already on the hosts.
 
@@ -27,11 +27,26 @@ Each VM checks this repo out in root's home directory and runs `./update`, like 
 | `mainwifi` | MainWifi VLAN 8 | 192.168.80.0/24 | 1 day |
 | `work` | Work VLAN 9 | 192.168.90.0/24 | 7 days |
 | `storage` | Storage VLAN 22 | 192.168.220.0/24 | 7 days |
+| `servers` | Servers VLAN 3 | 192.168.150.0/24 | 7 days |
 
 Every pool is `.41 - .245`, and the subnet `id` is the third octet. MainWifi keeps dnsmasq's 1-day lease.
 
-**Servers (VLAN 3, 192.168.150.0/24) is deliberately not served.** It is the hosts' own management network on eth0,
-which `render.py` refuses as a leg, so dnsmasq on OPNsense still serves DHCP there.
+### Servers: served on the management NIC
+
+Servers (VLAN 3, 192.168.150.0/24) is the hosts' own management network, on eth0. A second NIC in the same subnet would
+mean asymmetric routing and ARP flux, so it is served on eth0 itself: set `DHCP_LEG_SERVERS_IFACE=eth0` with no `_MAC` or
+`_ADDRESS`, and add `servers` to `DHCP_SERVE`. Then:
+
+- no networkd file is written: eth0 keeps its existing static config;
+- eth0 stays in its own firewalld zone, which gets the `dhcp` service (removed again when `servers` is no longer served,
+  only if `./update` added it);
+- Kea listens on eth0 too, and the leg address is this host's management address from `config/ha.json`.
+
+eth0 is refused for any other leg. `servers` is in `config/subnets.json` but only served where a host's `.env` says so.
+
+**Before serving `servers`:** the hosts' own addresses (192.168.150.61-66) and every other static host on VLAN 3 inside
+`.41 - .245` must be reserved in `local/reservations.csv` first, then the cut-over is: one backup host, the rest of the
+backups, dhcp-05, dhcp-04 last, and only then turn off dnsmasq DHCP on VLAN 3.
 
 **Reserve in-pool static hosts.** Kea pings a free address before offering it (see Ping check below), but a host that
 is switched off doesn't answer. Any host with a static address inside a pool (for example dns-01..06,
@@ -43,7 +58,7 @@ is switched off doesn't answer. Any host with a static address inside a pool (fo
 | --- | --- | --- |
 | `config/subnets.json` | yes | Each network: id, subnet, pool, routers, DNS servers, NTP, lease time, and the optional `domain-name` / `domain-search` |
 | `config/ha.json` | yes | The HA peers: name, management address, role, and the peer port |
-| `.env` | **no** | This host: `DHCP_HOST_NAME` (optional, its full name; defaults to the node name), `DHCP_SERVE` and one `DHCP_LEG_<NAME>_MAC` / `_ADDRESS` per leg. See `.env.example` |
+| `.env` | **no** | This host: `DHCP_HOST_NAME` (optional, its full name; defaults to the node name), `DHCP_SERVE` and one `DHCP_LEG_<NAME>_MAC` / `_ADDRESS` per leg (or `DHCP_LEG_<NAME>_IFACE=eth0` for the management NIC). See `.env.example` |
 | `local/reservations.csv` | **no** | Static reservations, `mac,ip,hostname` per line (`#` comments). The site's MACs and names never go in the repo |
 
 `./update` works, and serves the pool, when `local/reservations.csv` is missing or empty. A reservation outside every served subnet is skipped with a warning.
@@ -56,7 +71,7 @@ Idempotent, run by `credfeto-dhcp-update.timer` every 15 minutes (randomised) an
 2. `pacman -S --needed kea python`.
 3. Renders the Kea, networkd and telegraf config into a temp directory (`lib/render.py`).
 4. Validates it with `kea-dhcp4 -t`. A rejected config is not installed; the running one stays.
-5. Installs only what changed: the leg networkd files, the firewalld zones and HA rules, the telegraf input, the Kea sandbox drop-in and the timer.
+5. Installs only what changed: the leg networkd files, the firewalld zones, HA rules and management-zone DHCP, the telegraf input, the Kea sandbox drop-in and the timer.
 6. Applies Kea: a changed hook set (HA peers, roles, port) or sandbox restarts it, anything else is a `config-reload` over the control socket. A restart that fails puts the previous config back and starts Kea on it, so Kea is never left stopped.
 
 ## Kea
