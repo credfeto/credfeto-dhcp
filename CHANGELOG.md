@@ -17,6 +17,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Kea systemd sandbox, telegraf statistics input and a dnsmasq lease import script
 - CI renders the sample config and validates it with kea-dhcp4 -t
 - Serve LAN, DNS, Printers, CCTV, MainWifi, Work and Storage subnets as well as IoT (#4)
+- Serve the Servers subnet (VLAN 3) on the management NIC eth0, keeping its firewalld zone (#8)
 ### Fixed
 ### Changed
 ### Deprecated
