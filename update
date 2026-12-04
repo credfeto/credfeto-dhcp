@@ -1,0 +1,279 @@
+#!/bin/sh
+# Apply this repo to a DHCP host: install Kea, render its config from
+# config/ + .env + local/reservations.csv, validate it, then install only
+# what changed. Idempotent; credfeto-dhcp-update.timer runs it every 15 min.
+# Never leaves kea-dhcp4 stopped: a config that fails validation is not
+# installed, and a restart that fails puts the previous config back.
+
+set -eu
+
+die() {
+    printf '\n\033[31m✗\033[0m %s\n' "$*" >&2
+    exit 1
+}
+
+success() {
+    printf '\n\033[32m✓\033[0m %s\n' "$*"
+}
+
+info() {
+    printf '\n\033[32m→\033[0m %s\n' "$*"
+}
+
+warn() {
+    printf '\n\033[33m!\033[0m %s\n' "$*" >&2
+}
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+
+repo_dir=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)
+cd "${repo_dir}"
+
+[ -f .env ] || die ".env not found - copy .env.example and fill it in"
+chmod 600 .env || die "Could not restrict .env to its owner (chmod 600)"
+
+state_dir=/var/lib/credfeto-dhcp
+libexec_dir=/usr/local/libexec/credfeto-dhcp
+kea_conf=/etc/kea/kea-dhcp4.conf
+kea_dropin_dir=/etc/systemd/system/kea-dhcp4.service.d
+network_dir=/etc/systemd/network
+network_prefix=30-credfeto-dhcp-
+restart_marker="${state_dir}/kea-restart-pending"
+
+# 1. Pull. sh has already parsed this file, so re-run the pulled copy once.
+if [ "${UPDATE_ALREADY_PULLED:-}" != "1" ]; then
+    info "Pulling latest config..."
+    git pull --ff-only || die "git pull failed"
+    UPDATE_ALREADY_PULLED=1 exec "${repo_dir}/update" "$@"
+fi
+
+# 2. Packages (installed by the service repo, per the fleet convention).
+info "Installing kea..."
+pacman -S --needed --noconfirm kea python || die "Failed to install kea"
+
+mkdir -p "${state_dir}" || die "Failed to create ${state_dir}"
+work=$(mktemp -d)
+trap 'rm -rf "${work}"' EXIT
+
+# 3. Render into a temp dir.
+info "Rendering config..."
+python3 "${repo_dir}/lib/render.py" \
+    --repo "${repo_dir}" \
+    --env "${repo_dir}/.env" \
+    --reservations "${repo_dir}/local/reservations.csv" \
+    --out "${work}" || die "Render failed; nothing changed"
+
+# 4. Validate before touching anything live.
+info "Validating the Kea config..."
+if ! kea-dhcp4 -t "${work}/kea-dhcp4.conf" > "${work}/check.log" 2>&1; then
+    cat "${work}/check.log" >&2
+    die "kea-dhcp4 -t rejected the new config; the running config is unchanged"
+fi
+
+# install_file <src> <dst> <mode> [owner:group]: copy when different.
+# Prints 1 when it changed the file, 0 otherwise.
+install_file() {
+    if [ -f "$2" ] && cmp -s "$1" "$2"; then
+        echo 0
+        return
+    fi
+    mkdir -p "$(dirname "$2")" || die "Failed to create $(dirname "$2")"
+    install -m "$3" -o "${4%%:*}" -g "${4##*:}" "$1" "$2" \
+        || die "Failed to install $2"
+    echo 1
+}
+
+# 5a. Helper scripts (control socket, telegraf input, lease import).
+for script in keactl.py kea_telegraf.py lease_import.py; do
+    install_file "${repo_dir}/lib/${script}" "${libexec_dir}/${script}" 0755 root:root > /dev/null
+done
+
+# 5b. Kea's systemd sandbox. A change needs a daemon-reload and a restart.
+units_changed=0
+if [ "$(install_file "${repo_dir}/systemd/kea-dhcp4.service.d/hardening.conf" \
+    "${kea_dropin_dir}/hardening.conf" 0644 root:root)" = "1" ]; then
+    units_changed=1
+    : > "${restart_marker}"
+fi
+
+# 5c. The update timer, pointing at this checkout.
+sed "s#@REPO_DIR@#${repo_dir}#g" "${repo_dir}/systemd/units/credfeto-dhcp-update.service" \
+    > "${work}/credfeto-dhcp-update.service"
+for unit in credfeto-dhcp-update.service credfeto-dhcp-update.timer; do
+    src="${work}/${unit}"
+    [ -f "${src}" ] || src="${repo_dir}/systemd/units/${unit}"
+    if [ "$(install_file "${src}" "/etc/systemd/system/${unit}" 0644 root:root)" = "1" ]; then
+        units_changed=1
+    fi
+done
+if [ "${units_changed}" = "1" ]; then
+    systemctl daemon-reload || die "Failed to reload systemd units"
+fi
+systemctl enable --now credfeto-dhcp-update.timer || die "Failed to enable the update timer"
+
+# 5d. Network legs: one networkd file per served leg, matched by MAC.
+info "Configuring the DHCP legs..."
+net_changed=0
+for file in "${work}"/networkd/*.network; do
+    [ -f "${file}" ] || continue
+    dst="${network_dir}/${network_prefix}$(basename "${file}")"
+    if [ "$(install_file "${file}" "${dst}" 0644 root:root)" = "1" ]; then
+        net_changed=1
+    fi
+done
+for existing in "${network_dir}/${network_prefix}"*.network; do
+    [ -f "${existing}" ] || continue
+    name=$(basename "${existing}" .network)
+    name=${name#"${network_prefix}"}
+    if [ ! -f "${work}/networkd/${name}.network" ]; then
+        rm -f "${existing}" || die "Failed to remove ${existing}"
+        net_changed=1
+    fi
+done
+if [ "${net_changed}" = "1" ]; then
+    networkctl reload || die "networkctl reload failed"
+    while read -r _ iface; do
+        networkctl reconfigure "${iface}" || warn "networkctl reconfigure ${iface} failed"
+    done < "${work}/legs.txt"
+fi
+
+# 5e. Firewall: a zone per leg that only accepts DHCP, and the HA port on
+#     the management zone from the other peers only. Nothing else on the
+#     management zone is touched.
+info "Configuring firewalld..."
+fw_changed=0
+fw() {
+    firewall-cmd --permanent "$@" > /dev/null || die "firewall-cmd --permanent $* failed"
+    fw_changed=1
+}
+served_zones=""
+while read -r name iface; do
+    zone="dhcp-${name}"
+    served_zones="${served_zones} ${zone}"
+    firewall-cmd --permanent --info-zone="${zone}" > /dev/null 2>&1 || fw --new-zone="${zone}"
+    [ "$(firewall-cmd --permanent --zone="${zone}" --get-target)" = "%%REJECT%%" ] \
+        || fw --zone="${zone}" --set-target=%%REJECT%%
+    for service in $(firewall-cmd --permanent --zone="${zone}" --list-services); do
+        [ "${service}" = "dhcp" ] || fw --zone="${zone}" --remove-service="${service}"
+    done
+    firewall-cmd --permanent --zone="${zone}" --query-service=dhcp > /dev/null 2>&1 \
+        || fw --zone="${zone}" --add-service=dhcp
+    for port in $(firewall-cmd --permanent --zone="${zone}" --list-ports); do
+        fw --zone="${zone}" --remove-port="${port}"
+    done
+    if firewall-cmd --permanent --zone="${zone}" --query-masquerade > /dev/null 2>&1; then
+        fw --zone="${zone}" --remove-masquerade
+    fi
+    if firewall-cmd --permanent --zone="${zone}" --query-forward > /dev/null 2>&1; then
+        fw --zone="${zone}" --remove-forward
+    fi
+    current=$(firewall-cmd --permanent --get-zone-of-interface="${iface}" 2> /dev/null || true)
+    if [ "${current}" != "${zone}" ]; then
+        [ -z "${current}" ] || fw --zone="${current}" --remove-interface="${iface}"
+        fw --zone="${zone}" --add-interface="${iface}"
+    fi
+done < "${work}/legs.txt"
+# Zones of legs no longer served.
+for zone in $(firewall-cmd --permanent --get-zones); do
+    case "${zone}" in
+        dhcp-*) ;;
+        *) continue ;;
+    esac
+    case " ${served_zones} " in
+        *" ${zone} "*) ;;
+        *) fw --delete-zone="${zone}" ;;
+    esac
+done
+
+mgmt_iface=$(ip -o route show default | awk '{print $5; exit}')
+[ -n "${mgmt_iface}" ] || die "No default route: cannot find the management interface"
+mgmt_zone=$(firewall-cmd --get-zone-of-interface="${mgmt_iface}" 2> /dev/null || firewall-cmd --get-default-zone)
+ha_port=$(cat "${work}/ha-port.txt")
+ha_rule_tail="port port=\"${ha_port}\" protocol=\"tcp\" accept"
+while read -r peer; do
+    rule="rule family=\"ipv4\" source address=\"${peer}\" ${ha_rule_tail}"
+    firewall-cmd --permanent --zone="${mgmt_zone}" --query-rich-rule="${rule}" > /dev/null 2>&1 \
+        || fw --zone="${mgmt_zone}" --add-rich-rule="${rule}"
+done < "${work}/peers.txt"
+firewall-cmd --permanent --zone="${mgmt_zone}" --list-rich-rules > "${work}/rich-rules.txt"
+while IFS= read -r rule; do
+    case "${rule}" in
+        *"${ha_rule_tail}") ;;
+        *) continue ;;
+    esac
+    peer=$(printf '%s\n' "${rule}" | sed -n 's/.*source address="\([^"]*\)".*/\1/p')
+    grep -Fqx "${peer}" "${work}/peers.txt" || fw --zone="${mgmt_zone}" --remove-rich-rule="${rule}"
+done < "${work}/rich-rules.txt"
+if [ "${fw_changed}" = "1" ]; then
+    firewall-cmd --reload > /dev/null || die "firewall-cmd --reload failed"
+fi
+
+# 5f. Telegraf: Kea statistics over the control socket (group kea).
+if id telegraf > /dev/null 2>&1; then
+    if ! id -nG telegraf | tr ' ' '\n' | grep -qx kea; then
+        usermod -aG kea telegraf || die "Failed to add telegraf to group kea"
+        : > "${state_dir}/telegraf-restart-pending"
+    fi
+    if [ "$(install_file "${repo_dir}/telegraf/kea.conf" /etc/telegraf/telegraf.d/kea.conf 0644 root:root)" = "1" ]; then
+        : > "${state_dir}/telegraf-restart-pending"
+    fi
+    if [ -f "${state_dir}/telegraf-restart-pending" ]; then
+        if systemctl try-restart telegraf.service; then
+            rm -f "${state_dir}/telegraf-restart-pending"
+        else
+            warn "telegraf restart failed; retried on the next run"
+        fi
+    fi
+fi
+
+# 5g. Kea itself. A changed hook set (HA peers, roles, ports) needs a
+#     restart; anything else is a config-reload.
+hooks_of() {
+    python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["Dhcp4"].get("hooks-libraries", []), sort_keys=True))' "$1" 2> /dev/null || true
+}
+kea_changed=0
+if [ ! -f "${kea_conf}" ] || ! cmp -s "${work}/kea-dhcp4.conf" "${kea_conf}"; then
+    kea_changed=1
+    if [ "$(hooks_of "${work}/kea-dhcp4.conf")" != "$(hooks_of "${kea_conf}")" ]; then
+        : > "${restart_marker}"
+    fi
+    [ ! -f "${kea_conf}" ] || cp -p "${kea_conf}" "${state_dir}/kea-dhcp4.conf.previous"
+    install -m 0640 -o root -g kea "${work}/kea-dhcp4.conf" "${kea_conf}" \
+        || die "Failed to install ${kea_conf}"
+fi
+
+# restore_previous: put the last good config back and start Kea on it.
+restore_previous() {
+    if [ -f "${state_dir}/kea-dhcp4.conf.previous" ]; then
+        warn "Restoring the previous Kea config"
+        install -m 0640 -o root -g kea "${state_dir}/kea-dhcp4.conf.previous" "${kea_conf}"
+    fi
+    systemctl restart kea-dhcp4.service || warn "kea-dhcp4 did not start on the previous config either"
+}
+
+# 6. Make sure Kea runs, with the new config.
+systemctl enable kea-dhcp4.service > /dev/null 2>&1 || die "Failed to enable kea-dhcp4"
+if ! systemctl is-active --quiet kea-dhcp4.service; then
+    info "Starting kea-dhcp4..."
+    if ! systemctl start kea-dhcp4.service; then
+        restore_previous
+        die "kea-dhcp4 failed to start on the new config"
+    fi
+    rm -f "${restart_marker}"
+elif [ -f "${restart_marker}" ]; then
+    info "Restarting kea-dhcp4 (hooks or sandbox changed)..."
+    if ! systemctl restart kea-dhcp4.service; then
+        restore_previous
+        die "kea-dhcp4 failed to restart on the new config"
+    fi
+    rm -f "${restart_marker}"
+elif [ "${kea_changed}" = "1" ]; then
+    info "Reloading the Kea config..."
+    if ! python3 "${libexec_dir}/keactl.py" config-reload > "${work}/reload.log" 2>&1; then
+        cat "${work}/reload.log" >&2
+        # Kea keeps running on its old config when a reload is refused.
+        die "config-reload failed; kea-dhcp4 is still running its previous config"
+    fi
+fi
+
+success "Done"

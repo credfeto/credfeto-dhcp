@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically apply the credfeto-dhcp repo
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*:0/15
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

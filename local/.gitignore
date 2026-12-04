@@ -1,0 +1,4 @@
+# Host-local files: reservations.csv holds the site's MACs and names
+# and must never be committed.
+*
+!.gitignore

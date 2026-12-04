@@ -1,0 +1,42 @@
+--- # PR: render the Kea config from the sample inputs and validate it
+name: "PR: Kea Config Check"
+on:
+  # No paths filter: it must report on every PR if it is made a required check.
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review, unlocked]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{github.workflow}}-${{github.ref}}"
+  cancel-in-progress: true
+
+jobs:
+  kea-config-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Initialise Workspace"
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: sudo chown -R "$USER:$USER" "$GITHUB_WORKSPACE"
+
+      - name: "Checkout Source"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: true
+          fetch-depth: 1
+
+      - name: "Render and validate (served and empty DHCP_SERVE)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Arch's own kea package, as on the hosts. The leg and management
+          # addresses go on dummy interfaces, because kea-dhcp4 -t checks
+          # that a subnet's interface exists.
+          docker run --rm --cap-add NET_ADMIN \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            docker.io/library/archlinux:latest \
+            bash /repo/test/kea-config-check.sh
