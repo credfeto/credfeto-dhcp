@@ -118,6 +118,23 @@
     ],
     "valid-lifetime": 604800
   },
+  "media": {
+    "description": "Media VLAN 15",
+    "id": 15,
+    "subnet": "192.168.15.0/24",
+    "pool": "192.168.15.41 - 192.168.15.245",
+    "routers": "192.168.15.1",
+    "ntp-servers": "192.168.15.1",
+    "domain-name-servers": [
+      "192.168.42.104",
+      "192.168.42.105",
+      "192.168.42.106",
+      "192.168.42.101",
+      "192.168.42.102",
+      "192.168.42.103"
+    ],
+    "valid-lifetime": 86400
+  },
   "storage": {
     "description": "Storage VLAN 22",
     "id": 220,
