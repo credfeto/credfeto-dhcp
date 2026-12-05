@@ -107,6 +107,39 @@ class RenderTest(unittest.TestCase):
         self.assertIn("MACAddress=52:54:00:00:00:15", network)
         self.assertIn("Address=192.168.15.249/24", network)
 
+    def test_guest_leg(self):
+        """guest on its own NIC: subnet 26, 4-hour lease, networkd, zone."""
+        self.run_render(
+            DHCP_SERVE="iot,guest",
+            DHCP_LEG_GUEST_ADDRESS="192.168.26.249/24",
+            DHCP_LEG_GUEST_IFACE="eth2",
+            DHCP_LEG_GUEST_MAC="52:54:00:00:00:26",
+        )
+        config = json.loads(self.read("kea-dhcp4.conf"))["Dhcp4"]
+        self.assertEqual(
+            config["interfaces-config"]["interfaces"], ["eth1", "eth2"]
+        )
+        guest = [
+            s
+            for s in config["subnet4"]
+            if s["user-context"]["name"] == "guest"
+        ][0]
+        self.assertEqual(guest["id"], 26)
+        self.assertEqual(guest["subnet"], "192.168.26.0/24")
+        self.assertEqual(guest["interface"], "eth2")
+        self.assertEqual(guest["valid-lifetime"], 14400)
+        self.assertEqual(
+            guest["pools"], [{"pool": "192.168.26.41 - 192.168.26.245"}]
+        )
+        self.assertEqual(self.read("legs.txt"), "iot eth1\nguest eth2\n")
+        self.assertEqual(
+            sorted(os.listdir(os.path.join(self.out, "networkd"))),
+            ["guest.network", "iot.network"],
+        )
+        network = self.read(os.path.join("networkd", "guest.network"))
+        self.assertIn("MACAddress=52:54:00:00:00:26", network)
+        self.assertIn("Address=192.168.26.249/24", network)
+
     def test_no_management_leg(self):
         """Without servers, mgmt-legs.txt is empty."""
         self.run_render(DHCP_SERVE="iot")
