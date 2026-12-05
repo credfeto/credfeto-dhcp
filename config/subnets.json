@@ -135,6 +135,23 @@
     ],
     "valid-lifetime": 86400
   },
+  "guest": {
+    "description": "Guest VLAN 26",
+    "id": 26,
+    "subnet": "192.168.26.0/24",
+    "pool": "192.168.26.41 - 192.168.26.245",
+    "routers": "192.168.26.1",
+    "ntp-servers": "192.168.26.1",
+    "domain-name-servers": [
+      "192.168.42.105",
+      "192.168.42.106",
+      "192.168.42.101",
+      "192.168.42.102",
+      "192.168.42.103",
+      "192.168.42.104"
+    ],
+    "valid-lifetime": 14400
+  },
   "storage": {
     "description": "Storage VLAN 22",
     "id": 220,
