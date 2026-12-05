@@ -10,7 +10,7 @@ import unittest
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "lib"))
 
-import render  # noqa: E402 pylint: disable=wrong-import-position
+import render  # noqa: E402 pylint: disable=wrong-import-position,import-error
 
 BASE_ENV = {
     "DHCP_HOST_NAME": "dhcp-04.servers.lan",
@@ -73,6 +73,39 @@ class RenderTest(unittest.TestCase):
             sorted(os.listdir(os.path.join(self.out, "networkd"))),
             ["iot.network"],
         )
+
+    def test_media_leg(self):
+        """media on its own NIC: subnet 15, a networkd file and a zone leg."""
+        self.run_render(
+            DHCP_SERVE="iot,media",
+            DHCP_LEG_MEDIA_ADDRESS="192.168.15.249/24",
+            DHCP_LEG_MEDIA_IFACE="eth2",
+            DHCP_LEG_MEDIA_MAC="52:54:00:00:00:15",
+        )
+        config = json.loads(self.read("kea-dhcp4.conf"))["Dhcp4"]
+        self.assertEqual(
+            config["interfaces-config"]["interfaces"], ["eth1", "eth2"]
+        )
+        media = [
+            s
+            for s in config["subnet4"]
+            if s["user-context"]["name"] == "media"
+        ][0]
+        self.assertEqual(media["id"], 15)
+        self.assertEqual(media["subnet"], "192.168.15.0/24")
+        self.assertEqual(media["interface"], "eth2")
+        self.assertEqual(media["valid-lifetime"], 86400)
+        self.assertEqual(
+            media["pools"], [{"pool": "192.168.15.41 - 192.168.15.245"}]
+        )
+        self.assertEqual(self.read("legs.txt"), "iot eth1\nmedia eth2\n")
+        self.assertEqual(
+            sorted(os.listdir(os.path.join(self.out, "networkd"))),
+            ["iot.network", "media.network"],
+        )
+        network = self.read(os.path.join("networkd", "media.network"))
+        self.assertIn("MACAddress=52:54:00:00:00:15", network)
+        self.assertIn("Address=192.168.15.249/24", network)
 
     def test_no_management_leg(self):
         """Without servers, mgmt-legs.txt is empty."""

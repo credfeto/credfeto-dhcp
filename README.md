@@ -26,10 +26,12 @@ Each VM checks this repo out in root's home directory and runs `./update`, like 
 | `cctv` | CCTV VLAN 6 | 192.168.60.0/24 | 7 days |
 | `mainwifi` | MainWifi VLAN 8 | 192.168.80.0/24 | 1 day |
 | `work` | Work VLAN 9 | 192.168.90.0/24 | 7 days |
+| `media` | Media VLAN 15 | 192.168.15.0/24 | 1 day |
 | `storage` | Storage VLAN 22 | 192.168.220.0/24 | 7 days |
 | `servers` | Servers VLAN 3 | 192.168.150.0/24 | 7 days |
 
-Every pool is `.41 - .245`, and the subnet `id` is the third octet. MainWifi keeps dnsmasq's 1-day lease.
+Every pool is `.41 - .245`, and the subnet `id` is the third octet. MainWifi keeps dnsmasq's 1-day lease, and Media
+(TVs that come and go) uses the same. Media is 192.168.15.0/24, not 192.168.150.0/24, which Servers already uses.
 
 ### Servers: served on the management NIC
 
@@ -85,7 +87,7 @@ Idempotent, run by `credfeto-dhcp-update.timer` every 15 minutes (randomised) an
   - `max-response-delay` 60 s: how long without a heartbeat before the partner counts as unresponsive.
   - `max-ack-delay` 5 s and `max-unacked-clients` 5: the standby also has to see 5 clients go unanswered for over 5 s before it takes over (`partner-down`), so a brief network blip between the peers doesn't cause a failover.
 - **Ping check:** `libdhcp_ping_check.so` pings a free address (one ICMP echo, 100 ms timeout) before offering it. An address that answers is not offered: Kea declines it, logs `PING_CHECK_...` and offers the next free one. This guards statically addressed hosts that sit inside a pool but have no reservation. It is skipped for reserved or active leases, and for a renewing owner within 60 s (`ping-cltt-secs`) of its last lease. A declined lease reaches the HA peers through `libdhcp_ha.so`'s `lease4_server_decline` callout. The parameters are the ARM defaults, set explicitly in `lib/render.py`. Reserve any in-pool static host in `local/reservations.csv` anyway: a host that is switched off doesn't answer a ping.
-- **Per subnet:** `authoritative`, `match-client-id: false` (clients are identified by MAC, so a device that changes or drops its client-id keeps one lease), `valid-lifetime` from `config/subnets.json` (7 days, MainWifi 1 day), renew and rebind at Kea's defaults (50% and 87.5%).
+- **Per subnet:** `authoritative`, `match-client-id: false` (clients are identified by MAC, so a device that changes or drops its client-id keeps one lease), `valid-lifetime` from `config/subnets.json` (7 days, MainWifi and Media 1 day), renew and rebind at Kea's defaults (50% and 87.5%).
 - **Options:** `routers`, all six DNS servers (rotated per subnet so the load spreads), `ntp-servers` (the subnet's router, which runs ntpd), plus `domain-name` and `domain-search` only where the subnet sets them. IoT sends neither: IoT clients are refused every `*.lan` zone, so a search domain only adds refused lookups. Never use `internal` or `markridgwell.com` as a search domain.
 - **Control socket:** `/run/kea/kea4-ctrl-socket`. `/usr/local/libexec/credfeto-dhcp/keactl.py <command> [json-arguments]` sends one command, for example `keactl.py status-get`.
 - **Logging:** the journal, at INFO. INFO logs each offer and lease allocation, release and decline per client. Setting `DHCP_LOG_PACKETS=1` in `.env` also logs every received packet (`kea-dhcp4.packets` at debug level 40); expect a lot more volume.

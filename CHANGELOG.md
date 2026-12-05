@@ -18,6 +18,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - CI renders the sample config and validates it with kea-dhcp4 -t
 - Serve LAN, DNS, Printers, CCTV, MainWifi, Work and Storage subnets as well as IoT (#4)
 - Serve the Servers subnet (VLAN 3) on the management NIC eth0, keeping its firewalld zone (#8)
+- Media subnet (VLAN 15, 192.168.15.0/24) for the TVs, with a one-day lease (#10)
 ### Fixed
 ### Changed
 ### Deprecated
