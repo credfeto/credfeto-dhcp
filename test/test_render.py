@@ -31,8 +31,11 @@ class RenderTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_render(self, **overrides):
-        """Render with BASE_ENV plus overrides (None removes a key)."""
+    def run_render(self, reservations=None, **overrides):
+        """Render with BASE_ENV plus overrides (None removes a key).
+
+        reservations, if given, is the text of the reservations CSV.
+        """
         env = dict(BASE_ENV)
         for key, value in overrides.items():
             if value is None:
@@ -42,9 +45,12 @@ class RenderTest(unittest.TestCase):
         env_path = os.path.join(self.tmp.name, ".env")
         with open(env_path, "w", encoding="utf-8") as handle:
             handle.writelines(f"{key}={value}\n" for key, value in env.items())
-        render.render(
-            REPO, env_path, os.path.join(self.tmp.name, "none.csv"), self.out
-        )
+        csv_path = os.path.join(self.tmp.name, "none.csv")
+        if reservations is not None:
+            csv_path = os.path.join(self.tmp.name, "reservations.csv")
+            with open(csv_path, "w", encoding="utf-8") as handle:
+                handle.write(reservations)
+        render.render(REPO, env_path, csv_path, self.out)
 
     def read(self, name):
         """A rendered file's text."""
@@ -170,6 +176,88 @@ class RenderTest(unittest.TestCase):
                 DHCP_LEG_IOT_MAC=None,
                 DHCP_LEG_IOT_ADDRESS=None,
             )
+
+    def iot_reservations(self, text):
+        """Render IoT with the given reservations CSV; its reservations."""
+        self.run_render(reservations=text, DHCP_SERVE="iot")
+        config = json.loads(self.read("kea-dhcp4.conf"))["Dhcp4"]
+        return config["subnet4"][0]["reservations"]
+
+    def test_reservation_with_description(self):
+        """A fourth column renders as user-context.description."""
+        reservations = self.iot_reservations(
+            "02:00:00:00:34:01,192.168.34.10,printer,Sample printer\n"
+        )
+        self.assertEqual(
+            reservations,
+            [
+                {
+                    "hw-address": "02:00:00:00:34:01",
+                    "ip-address": "192.168.34.10",
+                    "hostname": "printer",
+                    "user-context": {"description": "Sample printer"},
+                }
+            ],
+        )
+
+    def test_reservation_without_description(self):
+        """No, or an empty, description: no user-context key."""
+        reservations = self.iot_reservations(
+            "02:00:00:00:34:01,192.168.34.10,three\n"
+            "02:00:00:00:34:02,192.168.34.11,empty,\n"
+            '02:00:00:00:34:03,192.168.34.12,quoted,""\n'
+            "02:00:00:00:34:04,192.168.34.13,blank,  \n"
+        )
+        self.assertEqual(len(reservations), 4)
+        for entry in reservations:
+            self.assertNotIn("user-context", entry)
+
+    def test_reservation_quoted_description_with_comma(self):
+        """Normal CSV quoting keeps a comma inside the description."""
+        reservations = self.iot_reservations(
+            "02:00:00:00:34:01,192.168.34.10,printer,"
+            '"Xerox C320 printer, conservatory"\n'
+        )
+        self.assertEqual(
+            reservations[0]["user-context"],
+            {"description": "Xerox C320 printer, conservatory"},
+        )
+
+    def test_reservation_unquoted_comma_refused(self):
+        """More than four fields (an unquoted comma) is an error."""
+        with self.assertRaisesRegex(render.RenderError, "quote"):
+            self.iot_reservations(
+                "02:00:00:00:34:01,192.168.34.10,printer,Printer, hall\n"
+            )
+
+    def test_three_column_file_renders_as_before(self):
+        """A three-column file renders byte-for-byte as before #14."""
+        self.run_render(
+            reservations=(
+                "# mac,ip,hostname\n"
+                "02:00:00:00:34:01,192.168.34.10,sample-printer\n"
+                "02:00:00:00:34:02,192.168.34.11,sample-sensor\n"
+            ),
+            DHCP_SERVE="iot",
+        )
+        expected = (
+            '        "reservations": [\n'
+            "          {\n"
+            '            "hw-address": "02:00:00:00:34:01",\n'
+            '            "ip-address": "192.168.34.10",\n'
+            '            "hostname": "sample-printer"\n'
+            "          },\n"
+            "          {\n"
+            '            "hw-address": "02:00:00:00:34:02",\n'
+            '            "ip-address": "192.168.34.11",\n'
+            '            "hostname": "sample-sensor"\n'
+            "          }\n"
+            "        ],\n"
+            '        "user-context": {\n'
+            '          "name": "iot"\n'
+            "        }\n"
+        )
+        self.assertIn(expected, self.read("kea-dhcp4.conf"))
 
     def test_mac_on_management_nic_refused(self):
         """A MAC leg whose NIC turns out to be eth0 is still refused."""

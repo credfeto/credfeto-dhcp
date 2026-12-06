@@ -63,9 +63,22 @@ is switched off doesn't answer. Any host with a static address inside a pool (fo
 | `config/subnets.json` | yes | Each network: id, subnet, pool, routers, DNS servers, NTP, lease time, and the optional `domain-name` / `domain-search` |
 | `config/ha.json` | yes | The HA peers: name, management address, role, and the peer port |
 | `.env` | **no** | This host: `DHCP_HOST_NAME` (optional, its full name; defaults to the node name), `DHCP_SERVE` and one `DHCP_LEG_<NAME>_MAC` / `_ADDRESS` per leg (or `DHCP_LEG_<NAME>_IFACE=eth0` for the management NIC). See `.env.example` |
-| `local/reservations.csv` | **no** | Static reservations, `mac,ip,hostname` per line (`#` comments). The site's MACs and names never go in the repo |
+| `local/reservations.csv` | **no** | Static reservations, `mac,ip,hostname[,description]` per line (`#` comments). The site's MACs and names never go in the repo |
 
 `./update` works, and serves the pool, when `local/reservations.csv` is missing or empty. A reservation outside every served subnet is skipped with a warning.
+
+The optional fourth column, `description`, says what the device is, where it lives and who owns it. Use normal CSV
+quoting when it contains a comma:
+
+```text
+# mac,ip,hostname[,description]
+02:00:00:00:34:01,192.168.34.10,sample-printer,"Sample printer, conservatory"
+02:00:00:00:34:02,192.168.34.11,sample-sensor
+```
+
+A description is rendered into the reservation as `"user-context": {"description": "..."}`, which Kea returns from
+`reservation-get` and the lease commands. A row without one (or with an empty one) gets no `user-context`, so
+three-column files render exactly as before.
 
 ## ./update
 
