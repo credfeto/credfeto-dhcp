@@ -20,6 +20,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Serve the Servers subnet (VLAN 3) on the management NIC eth0, keeping its firewalld zone (#8)
 - Media subnet (VLAN 15, 192.168.15.0/24) for the TVs, with a one-day lease (#10)
 - Guest subnet (VLAN 26, 192.168.26.0/24) for guest Wi-Fi, with a four-hour lease (#12)
+- Optional reservation description column, rendered as Kea user-context (#14)
 ### Fixed
 ### Changed
 ### Deprecated

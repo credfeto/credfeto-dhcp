@@ -145,7 +145,11 @@ def check_leg_address(name, subnet, address):
 
 
 def read_reservations(path):
-    """Rows of (mac, ip, hostname) from the host-local CSV, if any."""
+    """Rows of (mac, ip, hostname, description) from the host-local CSV.
+
+    The description column is optional; quote it (normal CSV quoting) when
+    it contains a comma. Empty hostname or description means none.
+    """
     rows = []
     if not os.path.exists(path):
         return rows
@@ -153,8 +157,11 @@ def read_reservations(path):
         for number, row in enumerate(csv.reader(handle), start=1):
             if not row or row[0].strip().startswith("#"):
                 continue
-            if len(row) < 2:
-                raise RenderError(f"{path}:{number}: expected mac,ip,hostname")
+            if not 2 <= len(row) <= 4:
+                raise RenderError(
+                    f"{path}:{number}: expected mac,ip,hostname[,description]"
+                    " (quote a description that contains a comma)"
+                )
             mac = row[0].strip().lower()
             if not MAC_RE.match(mac):
                 raise RenderError(f"{path}:{number}: bad MAC '{row[0]}'")
@@ -165,7 +172,8 @@ def read_reservations(path):
                     f"{path}:{number}: bad IP '{row[1]}'"
                 ) from error
             hostname = row[2].strip() if len(row) > 2 else ""
-            rows.append((mac, address, hostname))
+            description = row[3].strip() if len(row) > 3 else ""
+            rows.append((mac, address, hostname, description))
     return rows
 
 
@@ -173,12 +181,14 @@ def reservations_for(subnet, rows):
     """Kea reservations for the rows that fall inside subnet."""
     network = ipaddress.ip_network(subnet["subnet"])
     result = []
-    for mac, address, hostname in rows:
+    for mac, address, hostname, description in rows:
         if address not in network:
             continue
         entry = {"hw-address": mac, "ip-address": str(address)}
         if hostname:
             entry["hostname"] = hostname
+        if description:
+            entry["user-context"] = {"description": description}
         result.append(entry)
     return result
 
@@ -411,7 +421,7 @@ def plan(repo, env_path, reservations_path):
 def warn_unused_reservations(rows, kea_subnets):
     """Say which reservations fall outside every served subnet."""
     served = [ipaddress.ip_network(s["subnet"]) for s in kea_subnets]
-    for mac, address, _ in rows:
+    for mac, address, *_ in rows:
         if not any(address in network for network in served):
             print(
                 f"render: reservation {mac} {address} is outside every "

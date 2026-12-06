@@ -1,6 +1,7 @@
-# mac,ip,hostname - sample data for the CI render only (locally
+# mac,ip,hostname[,description] - sample data for the CI render only (locally
 # administered MACs, not real devices)
 02:00:00:00:34:01,192.168.34.10,sample-printer
 02:00:00:00:34:02,192.168.34.11,sample-sensor
+02:00:00:00:34:03,192.168.34.12,sample-camera,"Sample camera, hallway"
 # outside every enabled subnet: ignored with a warning
 02:00:00:00:99:01,192.168.99.10,elsewhere
