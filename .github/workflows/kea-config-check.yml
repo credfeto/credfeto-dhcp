@@ -28,6 +28,7 @@ jobs:
         with:
           clean: true
           fetch-depth: 1
+          persist-credentials: false
 
       - name: "Render and validate (served and empty DHCP_SERVE)"
         shell: bash
