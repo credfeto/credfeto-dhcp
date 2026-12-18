@@ -16,6 +16,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Changed
 ### Deprecated
 ### Removed
+- The untagged `lan` subnet (192.168.10.0/24): VLAN 1 is being emptied (#19)
 ### Deployment Changes
 
 <!--
