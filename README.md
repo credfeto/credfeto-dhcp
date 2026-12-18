@@ -24,6 +24,7 @@ Each VM checks this repo out in root's home directory and runs `./update`, like 
 | `iot` | IoT VLAN 5 | 192.168.34.0/24 | 7 days |
 | `cctv` | CCTV VLAN 6 | 192.168.60.0/24 | 7 days |
 | `mainwifi` | MainWifi VLAN 8 | 192.168.80.0/24 | 1 day |
+| `mainwired` | MainWired VLAN 28 | 192.168.28.0/24 | 7 days |
 | `work` | Work VLAN 9 | 192.168.90.0/24 | 7 days |
 | `media` | Media VLAN 15 | 192.168.15.0/24 | 1 day |
 | `guest` | Guest VLAN 26 | 192.168.26.0/24 | 4 hours |

@@ -11,6 +11,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ## [Unreleased]
 ### Security
 ### Added
+- MainWired VLAN 28 subnet (192.168.28.0/24) for the admin laptops on a cable (#23)
 ### Fixed
 - Leg NICs get stable `dhcp-<subnet>` names from MAC-matched systemd .link files (#21)
 - Set persist-credentials: false on repo-owned actions/checkout steps
