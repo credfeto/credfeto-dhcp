@@ -87,7 +87,7 @@ Idempotent, run by `credfeto-dhcp-update.timer` every 15 minutes (randomised) an
 2. `pacman -S --needed kea python`.
 3. Renders the Kea, networkd and telegraf config into a temp directory (`lib/render.py`).
 4. Validates it with `kea-dhcp4 -t`. A rejected config is not installed; the running one stays.
-5. Installs only what changed: the leg networkd files, the firewalld zones, HA rules and management-zone DHCP, the telegraf input, the Kea sandbox drop-in and the timer.
+5. Installs only what changed: the leg networkd `.network` and `.link` files, the firewalld zones, HA rules and management-zone DHCP, the telegraf input, the Kea sandbox drop-in and the timer.
 6. Applies Kea: a changed hook set (HA peers, roles, port) or sandbox restarts it, anything else is a `config-reload` over the control socket. A restart that fails puts the previous config back and starts Kea on it, so Kea is never left stopped.
 
 ## Kea
@@ -110,6 +110,10 @@ Idempotent, run by `credfeto-dhcp-update.timer` every 15 minutes (randomised) an
 ## Network legs and firewall
 
 Each served network has its own NIC (eth1, later eth2 and so on), untagged inside the guest. `./update` writes `/etc/systemd/network/30-credfeto-dhcp-<name>.network`, matched by MAC, with the static address only: no gateway, no DNS, no IPv6 RA, no link-local addressing, and no forwarding. eth0 belongs to the baseline and is never touched.
+
+**Stable leg names.** The hosts boot with `net.ifnames=0`, so kernel names follow probe order: removing a NIC from the VM renames every later one (eth3 becomes eth2) at the next boot. So `./update` also writes `/etc/systemd/network/30-credfeto-dhcp-<name>.link`, matched by MAC, naming the leg's NIC `dhcp-<name>` (at most 15 characters; the render fails on a subnet name that would be longer). `net.ifnames=0` only turns off `NamePolicy=`, so the explicit `Name=` still applies, and the `30-` prefix sorts before `99-default.link`. The Kea interfaces, each subnet's `interface`, `legs.txt` and the firewalld zone binding use `dhcp-<name>` once the NIC has it, and until then the name the MAC has now, so nothing breaks before the rename. A zone keeps only its leg's current name. Files for legs no longer served are removed. eth0 and a subnet served on it get no `.link` file.
+
+A `.link` name only applies when the device appears, so **reboot each host once** after the first `./update` that writes them (or the NIC re-appears another way); `./update` warns for each leg that still has its kernel name. Kea listens on the old `ethN` names until the next `./update` after that reboot (the timer runs 5 minutes after boot), once; from then on removing a NIC changes no leg's name, Kea binding or zone.
 
 firewalld:
 

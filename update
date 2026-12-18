@@ -124,26 +124,44 @@ if [ "${units_changed}" = "1" ]; then
 fi
 systemctl enable --now credfeto-dhcp-update.timer || die "Failed to enable the update timer"
 
-# 5d. Network legs: one networkd file per served leg, matched by MAC. A
-#     subnet served on the management NIC gets none: eth0 stays as it is.
+# 5d. Network legs: one networkd file per served leg, matched by MAC, and a
+#     .link file that names the leg's NIC dhcp-<name> (by MAC) when it
+#     appears. A subnet served on the management NIC gets neither: eth0
+#     stays as it is.
 info "Configuring the DHCP legs..."
 net_changed=0
-for file in "${work}"/networkd/*.network; do
+link_changed=0
+for file in "${work}"/networkd/*.network "${work}"/networkd/*.link; do
     [ -f "${file}" ] || continue
     dst="${network_dir}/${network_prefix}$(basename "${file}")"
     if [ "$(install_file "${file}" "${dst}" 0644 root:root)" = "1" ]; then
-        net_changed=1
+        case "${file}" in
+            *.link) link_changed=1 ;;
+            *) net_changed=1 ;;
+        esac
     fi
 done
-for existing in "${network_dir}/${network_prefix}"*.network; do
+for existing in "${network_dir}/${network_prefix}"*.network "${network_dir}/${network_prefix}"*.link; do
     [ -f "${existing}" ] || continue
-    name=$(basename "${existing}" .network)
-    name=${name#"${network_prefix}"}
-    if [ ! -f "${work}/networkd/${name}.network" ]; then
+    file=$(basename "${existing}")
+    file=${file#"${network_prefix}"}
+    if [ ! -f "${work}/networkd/${file}" ]; then
         rm -f "${existing}" || die "Failed to remove ${existing}"
-        net_changed=1
+        case "${file}" in
+            *.link) link_changed=1 ;;
+            *) net_changed=1 ;;
+        esac
     fi
 done
+if [ "${link_changed}" = "1" ]; then
+    udevadm control --reload || warn "udevadm control --reload failed"
+fi
+# A .link name only applies when the NIC appears, so a leg still on its
+# kernel name (ethN) keeps working under that name until the next reboot.
+while read -r name iface; do
+    [ "${iface}" = "dhcp-${name}" ] \
+        || warn "'${name}' leg is still ${iface}: reboot to name it dhcp-${name}"
+done < "${work}/legs.txt"
 if [ "${net_changed}" = "1" ]; then
     networkctl reload || die "networkctl reload failed"
     while read -r _ iface; do
@@ -182,6 +200,10 @@ while read -r name iface; do
     if firewall-cmd --permanent --zone="${zone}" --query-forward > /dev/null 2>&1; then
         fw --zone="${zone}" --remove-forward
     fi
+    # Drop names the leg no longer has (its ethN name before the rename).
+    for bound in $(firewall-cmd --permanent --zone="${zone}" --list-interfaces); do
+        [ "${bound}" = "${iface}" ] || fw --zone="${zone}" --remove-interface="${bound}"
+    done
     current=$(firewall-cmd --permanent --get-zone-of-interface="${iface}" 2> /dev/null || true)
     if [ "${current}" != "${zone}" ]; then
         [ -z "${current}" ] || fw --zone="${current}" --remove-interface="${iface}"
