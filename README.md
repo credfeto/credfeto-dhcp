@@ -19,7 +19,6 @@ Each VM checks this repo out in root's home directory and runs `./update`, like 
 
 | Name | Network | Subnet | Lease |
 | --- | --- | --- | --- |
-| `lan` | LAN (untagged) | 192.168.10.0/24 | 7 days |
 | `dns` | DNS VLAN 2 | 192.168.42.0/24 | 7 days |
 | `printers` | Printers VLAN 4 | 192.168.66.0/24 | 7 days |
 | `iot` | IoT VLAN 5 | 192.168.34.0/24 | 7 days |
