@@ -9,6 +9,9 @@ the output directory:
   hooks.json              the hook libraries and their parameters, so
                           ./update can tell a reload from a restart
   networkd/<name>.network one file per served leg on its own NIC
+  networkd/<name>.link    one file per served leg on its own NIC: names the
+                          NIC dhcp-<name> by its MAC, so removing another NIC
+                          never renames it
   legs.txt                "<subnet> <interface>" per served leg on its own NIC
   mgmt-legs.txt           "<subnet> <interface>" per subnet served on the
                           management NIC (no networkd file, no dhcp-* zone)
@@ -32,6 +35,8 @@ CONTROL_SOCKET = "/run/kea/kea4-ctrl-socket"
 LEASE_FILE = "/var/lib/kea/kea-leases4.csv"
 VALID_ROLES = ("primary", "standby", "backup")
 MGMT_IFACE = "eth0"
+SYS_NET = "/sys/class/net"
+IFNAMSIZ = 15
 
 
 class RenderError(Exception):
@@ -77,7 +82,7 @@ def served_subnets(env, subnets):
 
 def interface_for_mac(mac):
     """The interface whose hardware address is mac, or None."""
-    base = "/sys/class/net"
+    base = SYS_NET
     if not os.path.isdir(base):
         return None
     for iface in sorted(os.listdir(base)):
@@ -90,6 +95,36 @@ def interface_for_mac(mac):
         except OSError:
             continue
     return None
+
+
+def stable_name(name):
+    """The fixed interface name a leg's .link file gives its NIC."""
+    stable = f"dhcp-{name}"
+    if len(stable) > IFNAMSIZ:
+        raise RenderError(
+            f"interface name '{stable}' for '{name}' is longer than "
+            f"{IFNAMSIZ} characters; shorten the subnet name"
+        )
+    return stable
+
+
+def mac_of(iface):
+    """The hardware address of iface, or None when it doesn't exist."""
+    try:
+        with open(
+            os.path.join(SYS_NET, iface, "address"), encoding="utf-8"
+        ) as handle:
+            return handle.read().strip().lower()
+    except OSError:
+        return None
+
+
+def leg_interface(mac, stable):
+    """The leg NIC's current name: its stable name once the .link file has
+    renamed it (after a reboot), else whatever name has the MAC now."""
+    if mac_of(stable) == mac:
+        return stable
+    return interface_for_mac(mac)
 
 
 def leg_for(env, name, mgmt_address):
@@ -120,7 +155,7 @@ def leg_for(env, name, mgmt_address):
         raise RenderError(
             f"{prefix}ADDRESS is missing or not an address/prefix"
         ) from error
-    iface = env.get(prefix + "IFACE") or interface_for_mac(mac)
+    iface = env.get(prefix + "IFACE") or leg_interface(mac, stable_name(name))
     if not iface:
         raise RenderError(
             f"no interface has MAC {mac} ({prefix}MAC); set {prefix}IFACE "
@@ -372,6 +407,26 @@ def network_file(name, mac, address):
     )
 
 
+def link_file(name, mac):
+    """The systemd .link file that names one leg's NIC by its MAC.
+
+    udev applies it when the device appears (boot, or a re-trigger), and
+    Name= still applies with net.ifnames=0, which only turns off
+    NamePolicy=. The 30- prefix sorts before 99-default.link, so this file
+    is the one that matches the NIC.
+    """
+    return (
+        f"# Managed by credfeto-dhcp ./update: the '{name}' DHCP leg.\n"
+        "# A fixed name tied to the MAC, so removing another NIC never\n"
+        "# renames this one. Applies when the NIC appears (reboot).\n"
+        "[Match]\n"
+        f"MACAddress={mac}\n"
+        "\n"
+        "[Link]\n"
+        f"Name={stable_name(name)}\n"
+    )
+
+
 def plan(repo, env_path, reservations_path):
     """Read every input; return (env, ha, legs, config)."""
     env = read_env(env_path)
@@ -463,6 +518,10 @@ def render(repo, env_path, reservations_path, out):
         write_text(
             os.path.join(out, "networkd", f"{name}.network"),
             network_file(name, mac, address),
+        )
+        write_text(
+            os.path.join(out, "networkd", f"{name}.link"),
+            link_file(name, mac),
         )
     me = this_host_name(env)
     write_text(

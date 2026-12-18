@@ -12,6 +12,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Security
 ### Added
 ### Fixed
+- Leg NICs get stable `dhcp-<subnet>` names from MAC-matched systemd .link files (#21)
 - Set persist-credentials: false on repo-owned actions/checkout steps
 ### Changed
 ### Deprecated

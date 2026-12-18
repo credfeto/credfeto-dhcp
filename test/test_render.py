@@ -20,7 +20,7 @@ BASE_ENV = {
 }
 
 
-class RenderTest(unittest.TestCase):
+class RenderCase(unittest.TestCase):
     """Render into a temp directory from a generated .env."""
 
     def setUp(self):
@@ -57,6 +57,10 @@ class RenderTest(unittest.TestCase):
         with open(os.path.join(self.out, name), encoding="utf-8") as handle:
             return handle.read()
 
+
+class RenderTest(RenderCase):
+    """Subnets, legs and reservations."""
+
     def test_servers_on_management_nic(self):
         """servers on eth0: Kea listens there; no networkd file or zone."""
         self.run_render(
@@ -77,7 +81,7 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(self.read("mgmt-legs.txt"), "servers eth0\n")
         self.assertEqual(
             sorted(os.listdir(os.path.join(self.out, "networkd"))),
-            ["iot.network"],
+            ["iot.link", "iot.network"],
         )
 
     def test_media_leg(self):
@@ -107,7 +111,7 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(self.read("legs.txt"), "iot eth1\nmedia eth2\n")
         self.assertEqual(
             sorted(os.listdir(os.path.join(self.out, "networkd"))),
-            ["iot.network", "media.network"],
+            ["iot.link", "iot.network", "media.link", "media.network"],
         )
         network = self.read(os.path.join("networkd", "media.network"))
         self.assertIn("MACAddress=52:54:00:00:00:15", network)
@@ -140,7 +144,7 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(self.read("legs.txt"), "iot eth1\nguest eth2\n")
         self.assertEqual(
             sorted(os.listdir(os.path.join(self.out, "networkd"))),
-            ["guest.network", "iot.network"],
+            ["guest.link", "guest.network", "iot.link", "iot.network"],
         )
         network = self.read(os.path.join("networkd", "guest.network"))
         self.assertIn("MACAddress=52:54:00:00:00:26", network)
@@ -274,6 +278,96 @@ class RenderTest(unittest.TestCase):
                 )
         finally:
             render.interface_for_mac = original
+
+
+class StableNameTest(RenderCase):
+    """Each own-NIC leg's .link file and its fixed dhcp-<name> name."""
+
+    def test_link_file(self):
+        """Each own-NIC leg gets a .link naming its NIC dhcp-<name>."""
+        self.run_render(DHCP_SERVE="iot")
+        self.assertEqual(
+            self.read(os.path.join("networkd", "iot.link")),
+            "# Managed by credfeto-dhcp ./update: the 'iot' DHCP leg.\n"
+            "# A fixed name tied to the MAC, so removing another NIC never\n"
+            "# renames this one. Applies when the NIC appears (reboot).\n"
+            "[Match]\n"
+            "MACAddress=52:54:00:00:00:34\n"
+            "\n"
+            "[Link]\n"
+            "Name=dhcp-iot\n",
+        )
+
+    def test_management_leg_has_no_link_file(self):
+        """A subnet served on eth0 never gets a .link: eth0 keeps its name."""
+        self.run_render(
+            DHCP_SERVE="servers",
+            DHCP_LEG_SERVERS_IFACE="eth0",
+            DHCP_LEG_IOT_MAC=None,
+            DHCP_LEG_IOT_ADDRESS=None,
+            DHCP_LEG_IOT_IFACE=None,
+        )
+        self.assertEqual(os.listdir(os.path.join(self.out, "networkd")), [])
+
+    def test_stable_names_fit_the_kernel_limit(self):
+        """Every subnet in the repo gets a name within IFNAMSIZ (15)."""
+        with open(
+            os.path.join(REPO, "config", "subnets.json"), encoding="utf-8"
+        ) as handle:
+            names = list(json.load(handle))
+        for name in names:
+            self.assertLessEqual(len(render.stable_name(name)), 15)
+        self.assertEqual(render.stable_name("mainwifi"), "dhcp-mainwifi")
+
+    def test_stable_name_too_long_refused(self):
+        """A subnet name that makes dhcp-<name> over 15 chars is refused."""
+        with self.assertRaisesRegex(render.RenderError, "longer than 15"):
+            render.stable_name("elevenchars")
+
+    def _fake_sys_net(self, nics):
+        """Point render at a fake /sys/class/net holding nics {name: mac}."""
+        base = os.path.join(self.tmp.name, "sys-class-net")
+        for iface, mac in nics.items():
+            os.makedirs(os.path.join(base, iface))
+            path = os.path.join(base, iface, "address")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(mac + "\n")
+        original = render.SYS_NET
+        render.SYS_NET = base
+        self.addCleanup(setattr, render, "SYS_NET", original)
+
+    def _leg_iface(self):
+        """Render iot with no IFACE override; return Kea's interface."""
+        self.run_render(DHCP_SERVE="iot", DHCP_LEG_IOT_IFACE=None)
+        config = json.loads(self.read("kea-dhcp4.conf"))["Dhcp4"]
+        self.assertEqual(
+            config["interfaces-config"]["interfaces"],
+            [config["subnet4"][0]["interface"]],
+        )
+        return config["subnet4"][0]["interface"]
+
+    def test_before_reboot_uses_the_kernel_name(self):
+        """Until the .link applies, the leg is found by MAC (ethN)."""
+        self._fake_sys_net(
+            {"eth0": "52:54:00:00:01:50", "eth3": "52:54:00:00:00:34"}
+        )
+        self.assertEqual(self._leg_iface(), "eth3")
+        self.assertEqual(self.read("legs.txt"), "iot eth3\n")
+
+    def test_after_reboot_uses_the_stable_name(self):
+        """Once the NIC is dhcp-<name>, Kea, legs.txt and the zone use it."""
+        self._fake_sys_net(
+            {"eth0": "52:54:00:00:01:50", "dhcp-iot": "52:54:00:00:00:34"}
+        )
+        self.assertEqual(self._leg_iface(), "dhcp-iot")
+        self.assertEqual(self.read("legs.txt"), "iot dhcp-iot\n")
+
+    def test_stable_name_with_another_mac_is_ignored(self):
+        """dhcp-<name> holding a different MAC is not this leg's NIC."""
+        self._fake_sys_net(
+            {"dhcp-iot": "52:54:00:00:00:99", "eth2": "52:54:00:00:00:34"}
+        )
+        self.assertEqual(self._leg_iface(), "eth2")
 
 
 if __name__ == "__main__":
