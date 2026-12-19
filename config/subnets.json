@@ -84,6 +84,23 @@
     ],
     "valid-lifetime": 86400
   },
+  "mainwired": {
+    "description": "MainWired VLAN 28",
+    "id": 28,
+    "subnet": "192.168.28.0/24",
+    "pool": "192.168.28.41 - 192.168.28.245",
+    "routers": "192.168.28.1",
+    "ntp-servers": "192.168.28.1",
+    "domain-name-servers": [
+      "192.168.42.106",
+      "192.168.42.101",
+      "192.168.42.102",
+      "192.168.42.103",
+      "192.168.42.104",
+      "192.168.42.105"
+    ],
+    "valid-lifetime": 604800
+  },
   "work": {
     "description": "Work VLAN 9",
     "id": 90,
